@@ -1,5 +1,7 @@
-// Reglas de negocio puras: saldos, resúmenes, ventas y «me deben». Sin DOM ni base de datos.
-import { sumarMeses, sumarDias, hoy } from './dinero.js';
+// Reglas de negocio puras: saldos, resúmenes, ventas, deudas y viajes. Sin DOM ni base de datos.
+import { sumarMeses, sumarDias, hoy, diasEntre, sumarMesesAFecha } from './dinero.js';
+import { esBase } from './monedas.js';
+import { valuarDivisas, valorBase } from './divisas.js';
 
 export const CUENTAS = {
   efectivo: { nombre: 'Efectivo', icono: '💵' },
@@ -14,6 +16,7 @@ export const BOLSAS = {
 export const CAT_VENTAS = 'ventas';
 export const CAT_COSTO = 'costo-venta';
 export const CAT_OTROS_ING = 'otros-ingresos';
+export const CAT_TIPO_CAMBIO = 'tipo-cambio';
 
 export const COLORES = ['#E4572E', '#F3A712', '#2E86AB', '#29A36A', '#8E5BD0', '#E86FA8', '#17A2B8', '#8D6E63', '#5C7AEA', '#A3B53A', '#D9534F', '#6C757D'];
 
@@ -33,6 +36,9 @@ export function categoriasIniciales() {
     c('escuela', 'Escuela', '📚', '#17A2B8', 'gasto', 'personal'),
     c('suscripciones', 'Suscripciones', '🔁', '#D9534F', 'gasto', 'ambas'),
     c('regalos', 'Regalos', '🎁', '#A3B53A', 'gasto', 'personal'),
+    c('hospedaje', 'Hospedaje', '🏨', '#2E86AB', 'gasto', 'ambas'),
+    c('paseos', 'Paseos y entradas', '🎟️', '#E86FA8', 'gasto', 'personal'),
+    c(CAT_TIPO_CAMBIO, 'Tipo de cambio', '💱', '#17A2B8', 'gasto', 'ambas', true),
     c('otros-gastos', 'Otros', '🧩', '#6C757D', 'gasto', 'personal'),
     // Gastos del negocio
     c('material', 'Material', '🧰', '#F3A712', 'gasto', 'negocio'),
@@ -50,21 +56,28 @@ export function categoriasIniciales() {
   ];
 }
 
-/** Cómo mueve un movimiento el dinero: lista de {cuenta, bolsa, delta}. */
+/** Cómo mueve un movimiento el dinero: lista de {cuenta, bolsa, moneda, delta}. moneda '' = principal. */
 export function efectos(m) {
-  const base = { cuenta: m.cuenta, bolsa: m.bolsa };
+  const base = { cuenta: m.cuenta, bolsa: m.bolsa, moneda: m.moneda || '' };
   switch (m.tipo) {
     case 'gasto':
     case 'prestamo':
+    case 'pago-prestamo':
       return [{ ...base, delta: -m.montoC }];
     case 'ingreso':
     case 'reembolso':
+    case 'prestamo-recibido':
     case 'ajuste': // el ajuste guarda el monto con signo
       return [{ ...base, delta: m.montoC }];
     case 'transferencia':
       return [
         { ...base, delta: -m.montoC },
-        { cuenta: m.cuentaDestino, bolsa: m.bolsaDestino, delta: m.montoC },
+        { cuenta: m.cuentaDestino, bolsa: m.bolsaDestino, moneda: m.moneda || '', delta: m.montoC },
+      ];
+    case 'cambio':
+      return [
+        { ...base, delta: -m.montoC },
+        { cuenta: m.cuentaDestino, bolsa: m.bolsaDestino, moneda: m.monedaDestino || '', delta: m.montoDestinoC },
       ];
     default:
       return [];
@@ -72,13 +85,14 @@ export function efectos(m) {
 }
 
 /** Tipos que mueven dinero pero no son ni gasto ni ingreso. */
-export const NEUTROS = new Set(['transferencia', 'prestamo', 'reembolso', 'ajuste']);
+export const NEUTROS = new Set(['transferencia', 'prestamo', 'reembolso', 'ajuste', 'cambio', 'prestamo-recibido', 'pago-prestamo']);
 
+/** Saldos en la moneda principal. Las divisas se ven aparte (divisas.js → listaTenencias). */
 export function saldos(movs) {
   const s = { personal: { efectivo: 0, banco: 0 }, negocio: { efectivo: 0, banco: 0 } };
   for (const m of movs) {
     for (const e of efectos(m)) {
-      if (s[e.bolsa] && e.cuenta in s[e.bolsa]) s[e.bolsa][e.cuenta] += e.delta;
+      if (esBase(e.moneda) && s[e.bolsa] && e.cuenta in s[e.bolsa]) s[e.bolsa][e.cuenta] += e.delta;
     }
   }
   return s;
@@ -96,36 +110,53 @@ export function saldoVista(s, vista) {
   return { efectivo, banco, total: efectivo + banco };
 }
 
-/** Cuánto cambia el dinero de la vista con este movimiento (0 si es un cambio interno). */
+/** Cuánto cambia el dinero (en moneda principal) de la vista con este movimiento (0 si es un cambio interno). */
 export function deltaVista(m, vista) {
-  return efectos(m).filter(e => enVista(e.bolsa, vista)).reduce((t, e) => t + e.delta, 0);
+  return efectos(m).filter(e => esBase(e.moneda) && enVista(e.bolsa, vista)).reduce((t, e) => t + e.delta, 0);
 }
+
+/** Lo mismo, pero en la moneda del movimiento si no es la principal: { moneda, delta }. */
+export function deltaDivisa(m, vista) {
+  const es = efectos(m).filter(e => !esBase(e.moneda) && enVista(e.bolsa, vista));
+  if (!es.length) return null;
+  return { moneda: es[0].moneda, delta: es.filter(e => e.moneda === es[0].moneda).reduce((t, e) => t + e.delta, 0) };
+}
+
+const hayDivisas = movs => movs.some(m => m.tipo === 'cambio' || !esBase(m.moneda));
 
 export function tocaVista(m, vista) {
   return vista === 'todo' || efectos(m).some(e => e.bolsa === vista);
 }
 
-/** Ingresos, gastos y gasto por categoría de un mes ('AAAA-MM'). */
-export function resumenMes(movs, ym, vista = 'todo') {
+/** Ingresos, gastos y gasto por categoría de un mes ('AAAA-MM'), en moneda principal. */
+export function resumenMes(movs, ym, vista = 'todo', val = null) {
+  if (!val && hayDivisas(movs)) val = valuarDivisas(movs);
   let ingresos = 0, gastos = 0;
   const porCat = new Map();
   for (const m of movs) {
     if (!m.fecha?.startsWith(ym) || !enVista(m.bolsa, vista)) continue;
-    if (m.tipo === 'ingreso') ingresos += m.montoC;
+    if (m.tipo === 'ingreso') ingresos += valorBase(m, val);
     else if (m.tipo === 'gasto') {
-      gastos += m.montoC;
-      porCat.set(m.categoriaId, (porCat.get(m.categoriaId) || 0) + m.montoC);
+      const v = valorBase(m, val);
+      gastos += v;
+      porCat.set(m.categoriaId, (porCat.get(m.categoriaId) || 0) + v);
+    } else if (m.tipo === 'cambio' && val?.diferencias.has(m.id)) {
+      // Al regresar divisas a la principal: perder es gasto «Tipo de cambio»; ganar es ingreso.
+      const dif = val.diferencias.get(m.id);
+      if (dif < 0) { gastos += -dif; porCat.set(CAT_TIPO_CAMBIO, (porCat.get(CAT_TIPO_CAMBIO) || 0) - dif); }
+      else ingresos += dif;
     }
   }
-  const categorias = [...porCat].map(([id, total]) => ({ id, total })).sort((a, b) => b.total - a.total);
+  const categorias = [...porCat].map(([id, total]) => ({ id, total })).filter(x => x.total !== 0).sort((a, b) => b.total - a.total);
   return { ingresos, gastos, neto: ingresos - gastos, categorias };
 }
 
-export function serieMeses(movs, ymFin, n, vista = 'todo') {
+export function serieMeses(movs, ymFin, n, vista = 'todo', val = null) {
+  if (!val && hayDivisas(movs)) val = valuarDivisas(movs);
   const out = [];
   for (let i = n - 1; i >= 0; i--) {
     const ym = sumarMeses(ymFin, -i);
-    const r = resumenMes(movs, ym, vista);
+    const r = resumenMes(movs, ym, vista, val);
     out.push({ ym, ingresos: r.ingresos, gastos: r.gastos });
   }
   return out;
@@ -180,7 +211,11 @@ export function resumenVentas(ventas, ym, vista = 'todo') {
   return { n: lista.length, totalC, costosC, limpioC, margen: totalC > 0 ? limpioC / totalC : 0 };
 }
 
-// ---------- Me deben ----------
+// ---------- Deudas: «Me deben» y «Yo debo» ----------
+
+export const esYoDebo = d => d.direccion === 'yo-debo';
+/** Tipos de deuda en los que el dinero solo se presta y regresa (no es gasto ni ingreso). */
+const SOLO_PRESTAMO = new Set(['prestamo', 'dividido', 'prestado']);
 
 export function estadoDeuda(d, movs) {
   const abonos = movs.filter(m => m.deudaId === d.id && m.origen === 'abono').sort((a, b) => (a.fecha < b.fecha ? -1 : 1));
@@ -189,21 +224,32 @@ export function estadoDeuda(d, movs) {
   return { abonos, abonado, pendiente, pagada: pendiente === 0 };
 }
 
-/** Movimiento que registra un pago de quien te debe. Un préstamo que regresa no es ingreso. */
+/**
+ * Movimiento que registra un pago de una deuda.
+ * Me deben: un préstamo o una parte dividida que regresa no es ingreso; lo demás sí.
+ * Yo debo: devolver un préstamo no es gasto; pagar algo fiado es gasto de su categoría el mes en que pagas.
+ */
 export function movimientoAbono(d, { id, montoC, cuenta, fecha, creado = Date.now() }) {
-  const esPrestamo = d.origen === 'prestamo';
+  const base = { id, montoC, fecha, cuenta, bolsa: d.bolsa, deudaId: d.id, origen: 'abono', creado };
+  if (esYoDebo(d)) {
+    if (SOLO_PRESTAMO.has(d.origen)) return { ...base, tipo: 'pago-prestamo', categoriaId: null, nota: `Pago a ${d.persona}` };
+    const categoriaId = d.categoriaId || (d.bolsa === 'negocio' ? 'otros-negocio' : 'otros-gastos');
+    return { ...base, tipo: 'gasto', categoriaId, nota: [`Pago a ${d.persona}`, d.concepto].filter(Boolean).join(' · ') };
+  }
+  const esPrestamo = SOLO_PRESTAMO.has(d.origen);
   return {
-    id, tipo: esPrestamo ? 'reembolso' : 'ingreso', montoC, fecha, cuenta, bolsa: d.bolsa,
+    ...base, tipo: esPrestamo ? 'reembolso' : 'ingreso',
     categoriaId: esPrestamo ? null : d.ventaId ? CAT_VENTAS : CAT_OTROS_ING,
-    deudaId: d.id, origen: 'abono', nota: `Pago de ${d.persona}`, creado,
+    nota: `Pago de ${d.persona}`,
   };
 }
 
-/** Salida de dinero al prestar (no cuenta como gasto). */
+/** Dinero que sale al prestar (me deben) o que entra cuando te prestan (yo debo). No es gasto ni ingreso. */
 export function movimientoPrestamo(d, cuenta) {
+  const yo = esYoDebo(d);
   return {
-    id: `${d.id}-p`, tipo: 'prestamo', montoC: d.montoC, fecha: d.fecha, cuenta, bolsa: d.bolsa,
-    categoriaId: null, deudaId: d.id, origen: 'deuda', nota: `Préstamo a ${d.persona}`, creado: d.creado,
+    id: `${d.id}-p`, tipo: yo ? 'prestamo-recibido' : 'prestamo', montoC: d.montoC, fecha: d.fecha, cuenta, bolsa: d.bolsa,
+    categoriaId: null, deudaId: d.id, origen: 'deuda', nota: yo ? `Préstamo de ${d.persona}` : `Préstamo a ${d.persona}`, creado: d.creado,
   };
 }
 
@@ -245,5 +291,137 @@ export function repartirPago(items, montoC) {
 }
 
 export function totalPorCobrar(deudas, movs, vista = 'todo') {
-  return deudas.filter(d => enVista(d.bolsa, vista)).reduce((t, d) => t + estadoDeuda(d, movs).pendiente, 0);
+  return deudas.filter(d => !esYoDebo(d) && enVista(d.bolsa, vista)).reduce((t, d) => t + estadoDeuda(d, movs).pendiente, 0);
+}
+
+export function totalQueDebo(deudas, movs, vista = 'todo') {
+  return deudas.filter(d => esYoDebo(d) && enVista(d.bolsa, vista)).reduce((t, d) => t + estadoDeuda(d, movs).pendiente, 0);
+}
+
+// ---------- Plazos ----------
+
+export const FRECUENCIAS = { semanal: 'cada semana', quincenal: 'cada quincena', mensual: 'cada mes' };
+
+/** Fecha del pago número i (0 = el primero). Quincenal: el mismo día y 15 días después, cada mes. */
+export function fechaPlazo(p, i) {
+  if (p.frecuencia === 'semanal') return sumarDias(p.primerPago, 7 * i);
+  if (p.frecuencia === 'quincenal') {
+    const f = sumarMesesAFecha(p.primerPago, Math.floor(i / 2));
+    return i % 2 ? sumarDias(f, 15) : f;
+  }
+  return sumarMesesAFecha(p.primerPago, i);
+}
+
+/** { n, pagados, siguiente: { numero, fecha, montoC, vencido } | null } */
+export function estadoPlazos(d, e, referencia = hoy()) {
+  const p = d.plazos;
+  if (!p?.n || !p.montoC) return null;
+  if (e.pagada) return { n: p.n, pagados: p.n, siguiente: null };
+  const pagados = Math.min(p.n - 1, Math.floor(e.abonado / p.montoC));
+  const fecha = fechaPlazo(p, pagados);
+  const montoC = Math.min(e.pendiente, Math.max(0, p.montoC * (pagados + 1) - e.abonado) || p.montoC);
+  return { n: p.n, pagados, siguiente: { numero: pagados + 1, fecha, montoC, vencido: fecha < referencia } };
+}
+
+/** Pagos de «Yo debo» que vencen en los próximos `dias` (o ya vencieron), del más próximo al más lejano. */
+export function proximosPagos(deudas, movs, referencia = hoy(), dias = 7, vista = 'todo') {
+  const limite = sumarDias(referencia, dias);
+  const out = [];
+  for (const d of deudas) {
+    if (!esYoDebo(d) || !enVista(d.bolsa, vista)) continue;
+    const e = estadoDeuda(d, movs);
+    if (e.pagada) continue;
+    const ep = estadoPlazos(d, e, referencia);
+    let item = null;
+    if (ep?.siguiente) item = { d, fecha: ep.siguiente.fecha, montoC: ep.siguiente.montoC, numero: ep.siguiente.numero, de: ep.n };
+    else if (d.vence) item = { d, fecha: d.vence, montoC: e.pendiente };
+    if (item && item.fecha <= limite) out.push({ ...item, vencido: item.fecha < referencia });
+  }
+  return out.sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0));
+}
+
+// ---------- Dividir un gasto ----------
+
+/** Reparte `total` en `n` partes iguales; los centavos que sobran van a las primeras. */
+export function partesIguales(total, n) {
+  const base = Math.floor(total / n), resto = total - base * n;
+  return Array.from({ length: n }, (_, i) => base + (i < resto ? 1 : 0));
+}
+
+/**
+ * Divide un gasto que pagaste tú. `g` es el gasto completo (tipo 'gasto', con id, montoC, moneda, cuenta, bolsa…).
+ * `amigos`: [{ persona, montoC }] en la misma unidad que capturaste (la divisa o, si fue con tarjeta, la de `g.original`).
+ * `tasa`: moneda principal por 1 unidad de la divisa (solo si g.moneda no es la principal).
+ * Devuelve { movs, deudas }: tu parte como gasto, y por cada amigo una salida tipo préstamo y un «Me debe».
+ */
+export function dividirGasto(g, amigos, tasa = 0) {
+  const unidadTotal = g.original?.montoC && esBase(g.moneda) ? g.original.montoC : g.montoC;
+  const grupoId = g.id;
+  const movs = [], deudas = [];
+  let usado = 0;
+  amigos.forEach((a, i) => {
+    const f = unidadTotal > 0 ? a.montoC / unidadTotal : 0;
+    const parte = Math.round(g.montoC * f);
+    usado += parte;
+    const id = `${grupoId}-a${i}`;
+    const montoBase = esBase(g.moneda) ? parte : Math.round(parte * tasa);
+    const original = !esBase(g.moneda) ? { moneda: g.moneda, montoC: parte } : g.original ? { moneda: g.original.moneda, montoC: a.montoC } : null;
+    const d = {
+      id, direccion: 'me-deben', origen: 'dividido', persona: a.persona.trim(), concepto: g.nota || 'Gasto dividido',
+      montoC: montoBase, fecha: g.fecha, bolsa: g.bolsa, grupoId, creado: g.creado, ...(original ? { original } : {}),
+      ...(g.viajeId ? { viajeId: g.viajeId } : {}),
+    };
+    deudas.push(d);
+    movs.push({
+      id: `${id}-p`, tipo: 'prestamo', montoC: parte, fecha: g.fecha, cuenta: g.cuenta, bolsa: g.bolsa,
+      ...(g.moneda && !esBase(g.moneda) ? { moneda: g.moneda } : {}), categoriaId: null, deudaId: id, origen: 'deuda',
+      grupoId, nota: `Parte de ${d.persona}`, creado: g.creado, ...(g.viajeId ? { viajeId: g.viajeId } : {}),
+    });
+  });
+  const mia = { ...g, montoC: g.montoC - usado, grupoId, divididoCon: amigos.map(a => a.persona.trim()) };
+  if (g.original?.montoC) mia.original = { ...g.original, montoC: g.original.montoC - amigos.reduce((t, a) => t + a.montoC, 0) };
+  movs.unshift(mia);
+  return { movs, deudas };
+}
+
+// ---------- Viajes ----------
+
+/** El viaje en curso en `fecha` (el que empezó más recientemente). */
+export function viajeEnCurso(viajes, fecha = hoy()) {
+  return viajes.filter(v => !v.terminado && v.inicio <= fecha && (!v.fin || fecha <= v.fin))
+    .sort((a, b) => (a.inicio < b.inicio ? 1 : -1))[0] ?? null;
+}
+
+/** Totales de un viaje en moneda principal: por categoría, por moneda y promedio por día. */
+export function resumenViaje(v, movs, val = null, referencia = hoy()) {
+  const propios = movs.filter(m => m.viajeId === v.id);
+  if (!val && hayDivisas(movs)) val = valuarDivisas(movs);
+  let gastosC = 0, tipoCambioC = 0;
+  const porCat = new Map(), porMoneda = new Map();
+  const gastos = [];
+  for (const m of propios) {
+    if (m.tipo === 'gasto') {
+      const valor = valorBase(m, val);
+      gastosC += valor;
+      gastos.push(m);
+      porCat.set(m.categoriaId, (porCat.get(m.categoriaId) || 0) + valor);
+      const moneda = !esBase(m.moneda) ? m.moneda : m.original?.moneda || '';
+      const enMoneda = !esBase(m.moneda) ? m.montoC : m.original?.montoC ?? m.montoC;
+      const x = porMoneda.get(moneda) || { moneda, montoC: 0, baseC: 0, n: 0 };
+      x.montoC += enMoneda; x.baseC += valor; x.n++;
+      porMoneda.set(moneda, x);
+    } else if (m.tipo === 'cambio' && val?.diferencias.has(m.id)) {
+      tipoCambioC -= val.diferencias.get(m.id); // pérdida suma al costo del viaje
+    }
+  }
+  const totalC = gastosC + tipoCambioC;
+  const hasta = v.fin && v.fin < referencia ? v.fin : referencia;
+  const dias = Math.max(1, diasEntre(v.inicio, hasta < v.inicio ? v.inicio : hasta) + 1);
+  return {
+    totalC, gastosC, tipoCambioC, dias, promedioDiaC: Math.round(totalC / dias),
+    categorias: [...porCat].map(([id, total]) => ({ id, total })).sort((a, b) => b.total - a.total),
+    monedas: [...porMoneda.values()].sort((a, b) => b.baseC - a.baseC),
+    gastos: gastos.sort((a, b) => (a.fecha === b.fecha ? (b.creado || 0) - (a.creado || 0) : a.fecha < b.fecha ? 1 : -1)),
+    estimados: gastos.filter(m => m.estimado).length,
+  };
 }

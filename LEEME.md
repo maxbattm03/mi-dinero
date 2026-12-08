@@ -1,6 +1,8 @@
 # Mi Dinero — cómo usarla
 
-App para controlar tu dinero personal y de negocio desde el iPhone. Funciona sin internet y sin Claude. Tus datos se guardan **solo en tu teléfono**.
+App para controlar tu dinero desde el iPhone. Funciona sin internet y sin Claude. Tus datos se guardan **solo en tu teléfono**.
+
+Al abrirla por primera vez eliges tu moneda, si tienes negocio y qué secciones quieres (Deudas, Viajes). Todo eso se cambia después en Ajustes ⚙️ → Secciones.
 
 ## Instalarla en el iPhone (una sola vez)
 1. Abre el enlace de la app en **Safari** (no en Chrome ni dentro de Instagram o WhatsApp).
@@ -10,10 +12,12 @@ App para controlar tu dinero personal y de negocio desde el iPhone. Funciona sin
 > Importante: si la usas desde Safari sin instalarla, Safari puede borrar tus datos después de 7 días sin abrirla.
 
 ## Uso diario
-- **Botón + verde**: registra un gasto en 3 toques: monto → categoría → Guardar. Arriba puedes cambiar a Ingreso, Venta, Me deben o Mover.
-- **Personal / Negocio**: elige a qué bolsa va cada movimiento. Arriba en Inicio puedes ver Todo, solo Personal o solo Negocio.
+- **Botón + verde**: registra un gasto en 3 toques: monto → categoría → Guardar. Arriba puedes cambiar a Ingreso, Venta, Deuda, Mover o Cambio.
+- **Personal / Negocio** (si prendiste Negocio): elige a qué bolsa va cada movimiento. Arriba en Inicio puedes ver Todo, solo Personal o solo Negocio.
 - **Venta**: pon cuánto cobras, cuánto te pagaron ya y lo que te cuesta esa venta (material, traslados…). La app te dice cuánto te queda limpio. Si te quedan a deber, se anota sola en «Me deben».
-- **Me deben**: toca a la persona y luego «Ya me pagó todo» o «Me dio una parte».
+- **Deudas → Me deben**: toca a la persona y luego «Ya me pagó todo» o «Me dio una parte».
+- **Deudas → Yo debo**: lo que te prestaron (no cuenta como ingreso ni el pago como gasto) o lo que te fiaron (cada pago cuenta como gasto de su categoría). Puede ser a plazos; Inicio te avisa los pagos de la semana.
+- **Viajes**: crea un viaje con sus monedas. «Cambié dinero» guarda tu tipo de cambio real; los gastos en euros, dólares, etc. valen lo que te costó esa moneda. Con tarjeta anotas lo que te cobró el banco (o se estima y luego lo corriges). «Dividir» anota tu parte como gasto y la de cada amigo en «Me deben».
 - **Mover**: retiros del cajero, depósitos o «me pagué del negocio». No cuentan como gasto.
 - **Resumen**: a dónde se fue tu dinero cada mes y cómo va el negocio.
 - **Deshacer**: después de guardar o borrar aparece «Deshacer» unos segundos.
@@ -27,6 +31,8 @@ Para recuperarlo en otro teléfono: instala la app → Ajustes → **Restaurar u
 - Leer tickets automáticamente: es la fase 2.
 - Bloqueo con Face ID: solo PIN de 4 números, que tapa la pantalla pero no cifra los datos.
 - Cada costo de una venta sale de la misma cuenta que la venta.
+- Tipos de cambio de internet: las divisas valen lo que te costaron, no el precio del día.
+- Cambiar la moneda principal no convierte los montos; solo cambia el símbolo.
 
 ---
 ## Para quien la mantenga

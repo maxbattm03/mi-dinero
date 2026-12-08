@@ -1,4 +1,5 @@
 // Ayudantes de interfaz: crear elementos, hojas deslizables, avisos y confirmaciones.
+import { simbolo } from './monedas.js';
 
 const PROPIEDADES = new Set(['value', 'checked', 'disabled', 'selected', 'hidden', 'textContent']);
 
@@ -111,10 +112,19 @@ export function segmentos(opciones, valor, alCambiar, clase = '') {
   return cont;
 }
 
-/** Campo de dinero con «$» delante y teclado decimal. */
-export function campoDinero(valor = '', props = {}) {
+/** Campo de dinero con el símbolo de la moneda delante y teclado decimal. `fijarMoneda` cambia el símbolo. */
+export function campoDinero(valor = '', props = {}, moneda = '') {
   const input = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: valor, ...props });
-  return { input, nodo: h('div', { class: 'campo-dinero' }, h('span', null, '$'), input) };
+  const sim = h('span', null, simbolo(moneda || undefined));
+  return { input, nodo: h('div', { class: 'campo-dinero' }, sim, input), fijarMoneda: m => { sim.textContent = simbolo(m || undefined); } };
+}
+
+/** Interruptor sí/no con texto. */
+export function interruptor(etiqueta, valor, alCambiar, ayuda = null) {
+  const input = h('input', { type: 'checkbox', role: 'switch', checked: !!valor, onChange: e => alCambiar(e.target.checked) });
+  return h('label', { class: 'interruptor' },
+    h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, etiqueta), ayuda && h('span', { class: 'fila-sub' }, ayuda)),
+    input, h('span', { class: 'interruptor-pista', 'aria-hidden': 'true' }));
 }
 
 export function campo(etiqueta, control, ayuda = null) {

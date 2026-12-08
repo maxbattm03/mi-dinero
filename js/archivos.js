@@ -1,18 +1,20 @@
 // Respaldo (ZIP con datos y fotos) y exportación a Excel. Funciones puras: reciben datos y devuelven bytes.
 import { crearZip, leerZip } from './zip.js';
 import { crearXlsx } from './xlsx.js';
-import { CUENTAS, BOLSAS, costosVenta, limpioVenta, estadoDeuda, resumenMes, deltaVista } from './calc.js';
+import { CUENTAS, BOLSAS, costosVenta, limpioVenta, estadoDeuda, resumenMes, deltaVista, esYoDebo, estadoPlazos, resumenViaje, FRECUENCIAS } from './calc.js';
+import { valuarDivisas, valorBase } from './divisas.js';
+import { monedaBase, esBase } from './monedas.js';
 import { mesDe } from './dinero.js';
 
 export const APP = 'mi-dinero';
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 
-/** datos: { categorias, movimientos, ventas, deudas, ajustes: [{clave, valor}] }, fotos: [{ id, tipo, datos: ArrayBuffer }] */
+/** datos: { categorias, movimientos, ventas, deudas, viajes, ajustes: [{clave, valor}] }, fotos: [{ id, tipo, datos: ArrayBuffer }] */
 export function crearRespaldo(datos, fotos, ahora = new Date()) {
   const ajustes = (datos.ajustes || []).filter(a => !a.clave.startsWith('pin'));
   const json = {
-    app: APP, version: 1, exportado: ahora.toISOString(),
-    categorias: datos.categorias, movimientos: datos.movimientos, ventas: datos.ventas, deudas: datos.deudas, ajustes,
+    app: APP, version: 2, exportado: ahora.toISOString(),
+    categorias: datos.categorias, movimientos: datos.movimientos, ventas: datos.ventas, deudas: datos.deudas, viajes: datos.viajes || [], ajustes,
     fotos: fotos.map(f => ({ id: f.id, tipo: f.tipo, creado: f.creado, archivo: `fotos/${f.id}.${EXT[f.tipo] || 'bin'}` })),
   };
   return crearZip([
@@ -41,87 +43,126 @@ export async function leerRespaldo(bytes) {
     fotos.push({ id: f.id, tipo: f.tipo, creado: f.creado, datos: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
   }
   return {
-    contenido: { categorias: json.categorias, movimientos: json.movimientos, ventas: json.ventas, deudas: json.deudas, ajustes: json.ajustes || [], fotos },
+    contenido: { categorias: json.categorias, movimientos: json.movimientos, ventas: json.ventas, deudas: json.deudas, viajes: json.viajes || [], ajustes: json.ajustes || [], fotos },
     exportado: json.exportado, faltan,
   };
 }
 
-const TIPO_MOV = { gasto: 'Gasto', ingreso: 'Ingreso', transferencia: 'Movimiento entre cuentas', prestamo: 'Préstamo dado', reembolso: 'Préstamo devuelto', ajuste: 'Ajuste de saldo' };
+const TIPO_MOV = {
+  gasto: 'Gasto', ingreso: 'Ingreso', transferencia: 'Movimiento entre cuentas', prestamo: 'Préstamo dado', reembolso: 'Préstamo devuelto',
+  ajuste: 'Ajuste de saldo', cambio: 'Cambio de moneda', 'prestamo-recibido': 'Préstamo recibido', 'pago-prestamo': 'Pago de préstamo',
+};
+const ORIGEN_DEUDA = { venta: 'Venta', prestamo: 'Préstamo', otro: 'Otro', dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado o proveedor' };
 const nomCuenta = c => CUENTAS[c]?.nombre ?? '';
 const nomBolsa = b => BOLSAS[b]?.nombre ?? '';
 const pesos = c => Math.round(c) / 100;
+const porFecha = (a, b) => (a.fecha === b.fecha ? (a.creado || 0) - (b.creado || 0) : a.fecha < b.fecha ? -1 : 1);
 
-/** Arma las hojas del Excel a partir de los datos en memoria. */
-export function hojasExcel({ categorias, movimientos, ventas, deudas }) {
+/** Arma las hojas del Excel a partir de los datos en memoria. Las hojas sin datos (ventas, yo debo, viajes) no se incluyen. */
+export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [] }) {
+  const B = monedaBase();
   const cat = new Map(categorias.map(c => [c.id, c]));
-  const movs = [...movimientos].sort((a, b) => (a.fecha === b.fecha ? (a.creado || 0) - (b.creado || 0) : a.fecha < b.fecha ? -1 : 1));
+  const viaje = new Map(viajes.map(v => [v.id, v]));
+  const movs = [...movimientos].sort(porFecha);
+  const val = valuarDivisas(movs);
+  const hayDivisas = movs.some(m => !esBase(m.moneda) || m.tipo === 'cambio' || m.original);
 
+  const destino = m => {
+    if (m.tipo === 'transferencia') return `${nomBolsa(m.bolsaDestino)} · ${nomCuenta(m.cuentaDestino)}`;
+    if (m.tipo === 'cambio') return `${pesos(m.montoDestinoC)} ${m.monedaDestino || B} · ${nomBolsa(m.bolsaDestino)} · ${nomCuenta(m.cuentaDestino)}`;
+    return '';
+  };
   const hMovs = {
     nombre: 'Movimientos',
     columnas: [
       { titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Tipo', ancho: 22 }, { titulo: 'Categoría', ancho: 22 },
-      { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Cuenta', ancho: 11 }, { titulo: 'Monto', tipo: 'dinero', ancho: 14 },
-      { titulo: 'Efecto en tu dinero', tipo: 'dinero', ancho: 18 }, { titulo: 'Destino', ancho: 22 }, { titulo: 'Nota', ancho: 36 }, { titulo: 'Foto', ancho: 7 },
+      { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Cuenta', ancho: 11 },
+      ...(hayDivisas ? [{ titulo: 'Moneda', ancho: 8 }, { titulo: 'Monto en su moneda', tipo: 'numero', ancho: 16 }] : []),
+      { titulo: `Monto (${B})`, tipo: 'dinero', ancho: 14 }, { titulo: `Efecto en tu dinero (${B})`, tipo: 'dinero', ancho: 22 },
+      { titulo: 'Destino', ancho: 26 }, { titulo: 'Viaje', ancho: 16 }, { titulo: 'Nota', ancho: 36 }, { titulo: 'Foto', ancho: 7 },
     ],
-    filas: movs.map(m => [
-      m.fecha, TIPO_MOV[m.tipo] || m.tipo, cat.get(m.categoriaId)?.nombre ?? '', nomBolsa(m.bolsa), nomCuenta(m.cuenta),
-      pesos(Math.abs(m.montoC)), pesos(deltaVista(m, 'todo')),
-      m.tipo === 'transferencia' ? `${nomBolsa(m.bolsaDestino)} · ${nomCuenta(m.cuentaDestino)}` : '', m.nota || '', m.fotoId ? 'Sí' : '',
-    ]),
-  };
-
-  const vs = [...ventas].sort((a, b) => (a.fecha < b.fecha ? -1 : 1));
-  const hVentas = {
-    nombre: 'Ventas',
-    columnas: [
-      { titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Cliente o proyecto', ancho: 24 }, { titulo: 'Concepto', ancho: 28 },
-      { titulo: 'Tipo', ancho: 11 }, { titulo: 'Total', tipo: 'dinero' }, { titulo: 'Costos', tipo: 'dinero' },
-      { titulo: 'Limpio', tipo: 'dinero' }, { titulo: 'Margen', tipo: 'porcentaje', ancho: 10 },
-      { titulo: 'Cobrado al momento', tipo: 'dinero', ancho: 18 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Cuenta', ancho: 11 }, { titulo: 'Nota', ancho: 30 },
-    ],
-    filas: vs.map(v => [
-      v.fecha, v.cliente, v.concepto, v.tipoVenta === 'reventa' ? 'Reventa' : 'Servicio', pesos(v.totalC), pesos(costosVenta(v)),
-      pesos(limpioVenta(v)), v.totalC > 0 ? limpioVenta(v) / v.totalC : 0, pesos(v.cobradoC), nomBolsa(v.bolsa), nomCuenta(v.cuenta), v.nota || '',
-    ]),
-  };
-
-  const hCostos = {
-    nombre: 'Costos de ventas',
-    columnas: [{ titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Cliente o proyecto', ancho: 24 }, { titulo: 'Venta', ancho: 28 }, { titulo: 'Costo', ancho: 28 }, { titulo: 'Monto', tipo: 'dinero' }],
-    filas: vs.flatMap(v => (v.costos || []).map(k => [v.fecha, v.cliente, v.concepto, k.concepto, pesos(k.montoC)])),
-  };
-
-  const ds = [...deudas].sort((a, b) => (a.fecha < b.fecha ? -1 : 1));
-  const hDeudas = {
-    nombre: 'Me deben',
-    columnas: [
-      { titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Quién', ancho: 22 }, { titulo: 'Concepto', ancho: 28 }, { titulo: 'Origen', ancho: 14 },
-      { titulo: 'Monto', tipo: 'dinero' }, { titulo: 'Ya pagó', tipo: 'dinero' }, { titulo: 'Falta', tipo: 'dinero' }, { titulo: 'Estado', ancho: 11 },
-    ],
-    filas: ds.map(d => {
-      const e = estadoDeuda(d, movimientos);
-      return [d.fecha, d.persona, d.concepto, { venta: 'Venta', prestamo: 'Préstamo', otro: 'Otro' }[d.origen] || '', pesos(d.montoC), pesos(e.abonado), pesos(e.pendiente), e.pagada ? 'Pagada' : 'Pendiente'];
+    filas: movs.map(m => {
+      const divisa = !esBase(m.moneda) ? [m.moneda, pesos(Math.abs(m.montoC))] : m.original ? [m.original.moneda, pesos(m.original.montoC)] : [B, pesos(Math.abs(m.montoC))];
+      const enBase = m.tipo === 'cambio' ? (esBase(m.moneda) ? m.montoC : val.valores.get(m.id) ?? 0) : valorBase(m, val);
+      const nota = [m.nota, m.estimado ? 'cobro estimado' : ''].filter(Boolean).join(' · ');
+      return [
+        m.fecha, TIPO_MOV[m.tipo] || m.tipo, cat.get(m.categoriaId)?.nombre ?? '', nomBolsa(m.bolsa), nomCuenta(m.cuenta),
+        ...(hayDivisas ? divisa : []), pesos(Math.abs(enBase)), pesos(deltaVista(m, 'todo')),
+        destino(m), viaje.get(m.viajeId)?.nombre ?? '', nota, m.fotoId ? 'Sí' : '',
+      ];
     }),
   };
 
+  const hojas = [hMovs];
+  const vs = [...ventas].sort(porFecha);
+  if (vs.length) {
+    hojas.push({
+      nombre: 'Ventas',
+      columnas: [
+        { titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Cliente o proyecto', ancho: 24 }, { titulo: 'Concepto', ancho: 28 },
+        { titulo: 'Tipo', ancho: 11 }, { titulo: 'Total', tipo: 'dinero' }, { titulo: 'Costos', tipo: 'dinero' },
+        { titulo: 'Limpio', tipo: 'dinero' }, { titulo: 'Margen', tipo: 'porcentaje', ancho: 10 },
+        { titulo: 'Cobrado al momento', tipo: 'dinero', ancho: 18 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Cuenta', ancho: 11 }, { titulo: 'Nota', ancho: 30 },
+      ],
+      filas: vs.map(v => [
+        v.fecha, v.cliente, v.concepto, v.tipoVenta === 'reventa' ? 'Reventa' : 'Servicio', pesos(v.totalC), pesos(costosVenta(v)),
+        pesos(limpioVenta(v)), v.totalC > 0 ? limpioVenta(v) / v.totalC : 0, pesos(v.cobradoC), nomBolsa(v.bolsa), nomCuenta(v.cuenta), v.nota || '',
+      ]),
+    }, {
+      nombre: 'Costos de ventas',
+      columnas: [{ titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Cliente o proyecto', ancho: 24 }, { titulo: 'Venta', ancho: 28 }, { titulo: 'Costo', ancho: 28 }, { titulo: 'Monto', tipo: 'dinero' }],
+      filas: vs.flatMap(v => (v.costos || []).map(k => [v.fecha, v.cliente, v.concepto, k.concepto, pesos(k.montoC)])),
+    });
+  }
+
+  const ds = [...deudas].sort(porFecha);
+  const columnasDeuda = quien => [
+    { titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: quien, ancho: 22 }, { titulo: 'Concepto', ancho: 28 }, { titulo: 'Tipo', ancho: 16 },
+    { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Monto', tipo: 'dinero' }, { titulo: 'Ya pagado', tipo: 'dinero' }, { titulo: 'Falta', tipo: 'dinero' },
+    { titulo: 'Estado', ancho: 11 }, { titulo: 'Plazos', ancho: 30 },
+  ];
+  const filaDeuda = d => {
+    const e = estadoDeuda(d, movimientos);
+    const ep = estadoPlazos(d, e);
+    const plazos = d.plazos?.n ? `${d.plazos.n} pagos de ${pesos(d.plazos.montoC)} ${FRECUENCIAS[d.plazos.frecuencia] || ''}${ep?.siguiente ? ` · siguiente ${ep.siguiente.fecha}` : ''}` : d.vence ? `vence ${d.vence}` : '';
+    return [d.fecha, d.persona, d.concepto, ORIGEN_DEUDA[d.origen] || '', nomBolsa(d.bolsa), pesos(d.montoC), pesos(e.abonado), pesos(e.pendiente), e.pagada ? 'Pagada' : 'Pendiente', plazos];
+  };
+  hojas.push({ nombre: 'Me deben', columnas: columnasDeuda('Quién'), filas: ds.filter(d => !esYoDebo(d)).map(filaDeuda) });
+  const yo = ds.filter(esYoDebo);
+  if (yo.length) hojas.push({ nombre: 'Yo debo', columnas: columnasDeuda('A quién'), filas: yo.map(filaDeuda) });
+
+  if (viajes.length) {
+    const vjs = [...viajes].sort((a, b) => (a.inicio < b.inicio ? -1 : 1));
+    hojas.push({
+      nombre: 'Viajes',
+      columnas: [
+        { titulo: 'Viaje', ancho: 22 }, { titulo: 'Inicio', tipo: 'fecha', ancho: 12 }, { titulo: 'Fin', tipo: 'fecha', ancho: 12 }, { titulo: 'Monedas', ancho: 14 },
+        { titulo: `Gastos (${B})`, tipo: 'dinero', ancho: 14 }, { titulo: `Tipo de cambio (${B})`, tipo: 'dinero', ancho: 18 }, { titulo: `Total (${B})`, tipo: 'dinero', ancho: 14 },
+        { titulo: 'Días', tipo: 'numero', ancho: 7 }, { titulo: `Promedio por día (${B})`, tipo: 'dinero', ancho: 20 }, { titulo: `Presupuesto (${B})`, tipo: 'dinero', ancho: 16 },
+      ],
+      filas: vjs.map(v => {
+        const r = resumenViaje(v, movs, val, v.fin || undefined);
+        return [v.nombre, v.inicio, v.fin || '', (v.monedas || []).join(', '), pesos(r.gastosC), pesos(r.tipoCambioC), pesos(r.totalC), r.dias, pesos(r.promedioDiaC), v.presupuestoC ? pesos(v.presupuestoC) : ''];
+      }),
+    });
+  }
+
   const meses = [...new Set(movs.map(m => mesDe(m.fecha)))].sort();
-  const hMes = {
+  const bolsas = movs.some(m => m.bolsa === 'negocio') ? ['personal', 'negocio'] : ['personal'];
+  hojas.push({
     nombre: 'Resumen por mes',
-    columnas: [{ titulo: 'Mes', ancho: 10 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Entró', tipo: 'dinero' }, { titulo: 'Salió', tipo: 'dinero' }, { titulo: 'Te quedó', tipo: 'dinero' }],
-    filas: meses.flatMap(ym => ['personal', 'negocio'].map(b => {
-      const r = resumenMes(movimientos, ym, b);
+    columnas: [{ titulo: 'Mes', ancho: 10 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: `Entró (${B})`, tipo: 'dinero' }, { titulo: `Salió (${B})`, tipo: 'dinero' }, { titulo: `Te quedó (${B})`, tipo: 'dinero' }],
+    filas: meses.flatMap(ym => bolsas.map(b => {
+      const r = resumenMes(movs, ym, b, val);
       return [ym, nomBolsa(b), pesos(r.ingresos), pesos(r.gastos), pesos(r.neto)];
     })),
-  };
-
-  const hCat = {
+  }, {
     nombre: 'Gastos por categoría',
-    columnas: [{ titulo: 'Mes', ancho: 10 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Categoría', ancho: 24 }, { titulo: 'Monto', tipo: 'dinero' }],
-    filas: meses.flatMap(ym => ['personal', 'negocio'].flatMap(b =>
-      resumenMes(movimientos, ym, b).categorias.map(x => [ym, nomBolsa(b), cat.get(x.id)?.nombre ?? 'Sin categoría', pesos(x.total)]))),
-  };
-
-  return [hMovs, hVentas, hCostos, hDeudas, hMes, hCat];
+    columnas: [{ titulo: 'Mes', ancho: 10 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Categoría', ancho: 24 }, { titulo: `Monto (${B})`, tipo: 'dinero' }],
+    filas: meses.flatMap(ym => bolsas.flatMap(b =>
+      resumenMes(movs, ym, b, val).categorias.map(x => [ym, nomBolsa(b), cat.get(x.id)?.nombre ?? 'Sin categoría', pesos(x.total)]))),
+  });
+  return hojas;
 }
 
 export const crearExcel = datos => crearXlsx(hojasExcel(datos));

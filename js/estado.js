@@ -2,10 +2,11 @@
 import { todos, escribir, obtener } from './db.js';
 import { categoriasIniciales } from './calc.js';
 import { hoy, mesDe } from './dinero.js';
+import { fijarMonedaBase } from './monedas.js';
 
 export const estado = {
-  categorias: [], movimientos: [], ventas: [], deudas: [], ajustes: new Map(),
-  pestaña: 'inicio', mes: mesDe(hoy()), hayActualizacion: false, aplicarActualizacion: null,
+  categorias: [], movimientos: [], ventas: [], deudas: [], viajes: [], ajustes: new Map(),
+  rev: 0, pestaña: 'inicio', dirDeudas: 'me-deben', mes: mesDe(hoy()), hayActualizacion: false, aplicarActualizacion: null,
 };
 
 const oyentes = new Set();
@@ -13,23 +14,35 @@ export function alCambiar(fn) { oyentes.add(fn); return () => oyentes.delete(fn)
 export function avisarCambio() { for (const fn of [...oyentes]) fn(); }
 
 export async function cargar() {
-  const [categorias, movimientos, ventas, deudas, ajustes] = await Promise.all(['categorias', 'movimientos', 'ventas', 'deudas', 'ajustes'].map(todos));
+  const [categorias, movimientos, ventas, deudas, viajes, ajustes] = await Promise.all(['categorias', 'movimientos', 'ventas', 'deudas', 'viajes', 'ajustes'].map(todos));
   if (!categorias.length) {
     const iniciales = categoriasIniciales();
     await escribir(iniciales.map(c => ({ tienda: 'categorias', poner: c })));
     categorias.push(...iniciales);
+  } else {
+    // Categorías nuevas de la v2.0 para quien ya usaba la app (una sola vez, por si luego las borra).
+    const hechas = ajustes.find(a => a.clave === 'categoriasV2')?.valor;
+    if (!hechas) {
+      const nuevas = categoriasIniciales().filter(c => ['hospedaje', 'paseos', 'tipo-cambio'].includes(c.id) && !categorias.some(x => x.id === c.id));
+      await escribir([...nuevas.map(c => ({ tienda: 'categorias', poner: c })), { tienda: 'ajustes', poner: { clave: 'categoriasV2', valor: true } }]);
+      categorias.push(...nuevas);
+      ajustes.push({ clave: 'categoriasV2', valor: true });
+    }
   }
-  Object.assign(estado, { categorias, movimientos, ventas, deudas, ajustes: new Map(ajustes.map(a => [a.clave, a.valor])) });
+  Object.assign(estado, { categorias, movimientos, ventas, deudas, viajes, ajustes: new Map(ajustes.map(a => [a.clave, a.valor])) });
+  fijarMonedaBase(ajuste('moneda', 'MXN'));
+  estado.rev++;
 }
 
 export const ajuste = (clave, def) => (estado.ajustes.has(clave) ? estado.ajustes.get(clave) : def);
 export const categoria = id => estado.categorias.find(c => c.id === id);
 
-const LISTAS = new Set(['categorias', 'movimientos', 'ventas', 'deudas']);
+const LISTAS = new Set(['categorias', 'movimientos', 'ventas', 'deudas', 'viajes']);
 
 /** Guarda en la base y actualiza la memoria. ops: [{ tienda, poner } | { tienda, borrar }] */
 export async function guardar(ops, { silencioso = false } = {}) {
   await escribir(ops);
+  estado.rev++;
   for (const o of ops) {
     if (o.tienda === 'ajustes') {
       if ('borrar' in o) estado.ajustes.delete(o.borrar);

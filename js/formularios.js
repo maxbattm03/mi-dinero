@@ -1,19 +1,40 @@
-// Formularios de captura: gasto, ingreso, venta, me deben, mover dinero, abonos y ajustes.
-import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, campoDinero, campo, vibrar } from './ui.js';
+// Formularios de captura: gasto, ingreso, venta, deudas, mover, cambio de moneda, pagos y ajustes.
+import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, campoDinero, campo, vibrar, interruptor } from './ui.js';
 import { estado, guardarConDeshacer, ajuste, fijarAjuste, categoria, alCambiar } from './estado.js';
-import { aCentavos, fmt, aTextoMonto, conMiles, hoy, uid, fechaAmigable, fechaCorta, diasEntre } from './dinero.js';
+import { aCentavos, fmt, aTextoMonto, conMiles, hoy, uid, fechaAmigable, fechaCorta, diasEntre, sumarMesesAFecha } from './dinero.js';
 import {
   CUENTAS, BOLSAS, frecuencias, movimientosDeVenta, deudaDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
-  agruparPorPersona, clavePersona, repartirPago, enVista,
+  agruparPorPersona, clavePersona, repartirPago, enVista, esYoDebo, estadoPlazos, FRECUENCIAS, partesIguales, dividirGasto,
 } from './calc.js';
+import { MONEDAS, infoMoneda, monedaBase, esBase, simbolo, textoTasa } from './monedas.js';
+import { tasaActual, listaTenencias, valuarDivisas } from './divisas.js';
+import { tieneNegocio, usaDeudas, usaViajes, vistaActual, viajeActual, valuacion, monedasDisponibles } from './modulos.js';
 import { prepararFoto, urlDeFoto } from './foto.js';
 import { obtener } from './db.js';
 import { barraProgreso } from './graficas.js';
 
-const TIPOS = [['gasto', 'Gasto'], ['ingreso', 'Ingreso'], ['venta', 'Venta'], ['deuda', 'Me deben'], ['mover', 'Mover']];
-const TITULOS_EDITAR = { gasto: 'Editar gasto', ingreso: 'Editar ingreso', venta: 'Editar venta', deuda: 'Editar «me deben»', mover: 'Editar movimiento' };
+const TITULOS_EDITAR = { gasto: 'Editar gasto', ingreso: 'Editar ingreso', venta: 'Editar venta', deuda: 'Editar deuda', mover: 'Editar movimiento', cambio: 'Editar cambio' };
 const OPC_BOLSA = [['personal', '🙂 Personal'], ['negocio', '💼 Negocio']];
 const OPC_CUENTA = [['efectivo', '💵 Efectivo'], ['banco', '🏦 Banco']];
+
+function tiposCaptura() {
+  return [['gasto', 'Gasto'], ['ingreso', 'Ingreso'], tieneNegocio() && ['venta', 'Venta'], usaDeudas() && ['deuda', 'Deuda'],
+    ['mover', 'Mover'], usaViajes() && ['cambio', 'Cambio']].filter(Boolean);
+}
+
+/** Selector Personal/Negocio; sin negocio no aparece y todo va a Personal. */
+const selBolsa = (valor, alCambiarBolsa, clase = 'mini') => (tieneNegocio() ? segmentos(OPC_BOLSA, valor, alCambiarBolsa, clase) : null);
+const bolsaInicial = b => (tieneNegocio() ? b : 'personal');
+
+/** Lista de monedas: la principal, las sugeridas y luego todas. valor '' = principal. */
+export function selectMoneda(valor, alCambiarMoneda, sugeridas = [], clase = 'chip select-moneda') {
+  const base = monedaBase();
+  const opt = c => h('option', { value: c === base ? '' : c, selected: (valor || base) === c }, `${infoMoneda(c).bandera} ${c}`);
+  const sug = [...new Set(sugeridas.filter(c => c && c !== base))];
+  const resto = MONEDAS.map(x => x[0]).filter(c => c !== base && !sug.includes(c));
+  return h('select', { class: clase, 'aria-label': 'Moneda', onChange: e => alCambiarMoneda(e.target.value) },
+    opt(base), ...sug.map(opt), h('optgroup', { label: 'Otras monedas' }, resto.map(c => h('option', { value: c, selected: valor === c }, `${infoMoneda(c).bandera} ${c} · ${infoMoneda(c).nombre}`))));
+}
 
 // ---------- Piezas compartidas ----------
 
@@ -22,13 +43,13 @@ const etiquetaFecha = f => {
   return d === 0 ? 'Hoy' : d === 1 ? 'Ayer' : fechaCorta(f);
 };
 
-function chipFecha(valor, alCambiarFecha) {
+function chipFecha(valor, alCambiarFecha, icono = '📅 ') {
   const etiqueta = h('span', null, etiquetaFecha(valor));
   const input = h('input', {
     type: 'date', value: valor, 'aria-label': 'Fecha',
     onChange: e => { if (e.target.value) { alCambiarFecha(e.target.value); etiqueta.textContent = etiquetaFecha(e.target.value); } },
   });
-  return h('label', { class: 'chip chip-fecha' }, '📅 ', etiqueta, input);
+  return h('label', { class: 'chip chip-fecha' }, icono, etiqueta, input);
 }
 
 export function verFoto(datos) {
@@ -82,6 +103,7 @@ function opsFoto(foto) {
 
 const listaPersonas = () => [...new Set([...estado.ventas.map(v => v.cliente), ...estado.deudas.map(d => d.persona)].filter(Boolean))].sort();
 const datalistPersonas = id => h('datalist', { id }, listaPersonas().map(p => h('option', { value: p })));
+const nombresJuntos = l => (l.length <= 1 ? l.join('') : `${l.slice(0, -1).join(', ')} y ${l.at(-1)}`);
 
 // ---------- Hoja de captura ----------
 
@@ -90,12 +112,13 @@ export function abrirCaptura(tipo = 'gasto', existente = null, opciones = {}) {
     const cuerpo = h('div', { class: 'captura-cuerpo' });
     const cont = h('div', { class: 'captura' });
     const pintar = t => { cont.dataset.tipo = t; cuerpo.replaceChildren(FORMULARIOS[t](existente, cerrar, t === tipo ? opciones : {})); };
+    const tipos = tiposCaptura();
     cont.append(
       h('div', { class: 'barra-hoja' },
         h('button', { class: 'btn-texto', onClick: cerrar }, 'Cerrar'),
-        h('h2', null, existente ? TITULOS_EDITAR[tipo] : 'Registrar'),
+        h('h2', null, existente ? TITULOS_EDITAR[tipo] : opciones.titulo ?? 'Registrar'),
         h('span', { class: 'espacio-btn' })),
-      !existente && segmentos(TIPOS, tipo, pintar, 'tipos'),
+      !existente && !opciones.fijo && segmentos(tipos.some(x => x[0] === tipo) ? tipos : [...tipos, [tipo, tipo]], tipo, pintar, 'tipos'),
       cuerpo);
     pintar(tipo);
     return cont;
@@ -109,6 +132,7 @@ export function abrirMovimiento(m) {
     if (v) return abrirCaptura('venta', v);
   }
   if (m.deudaId && estado.deudas.some(d => d.id === m.deudaId)) return abrirDeuda(m.deudaId);
+  if (m.tipo === 'cambio') return abrirCaptura('cambio', m);
   if (m.tipo === 'transferencia') return abrirCaptura('mover', m);
   if (m.tipo === 'ajuste') return abrirAjusteExistente(m);
   if (m.tipo === 'gasto' || m.tipo === 'ingreso') return abrirCaptura(m.tipo, m);
@@ -117,30 +141,79 @@ export function abrirMovimiento(m) {
 
 // ---------- Gasto / ingreso (teclado numérico, 3 toques) ----------
 
+/** Monedas que se ofrecen al capturar (principal + viaje + las que tienes + la del movimiento). */
+const sugeridas = (extra = []) => monedasDisponibles(extra);
+
 function formRapido(tipo) {
-  return (existente, cerrar) => {
+  return (existente, cerrar, opciones = {}) => {
     const ed = !!existente;
-    let texto = ed ? aTextoMonto(existente.montoC) : '';
-    let bolsa = existente?.bolsa ?? ajuste('ultimaBolsa', 'personal');
+    const conTarjeta = !!(existente?.original && esBase(existente.moneda));
+    let moneda = ed ? (conTarjeta ? existente.original.moneda : existente.moneda || '') : opciones.moneda ?? '';
+    const viaje = viajeActual();
+    if (!ed && opciones.moneda === undefined && viaje && tipo === 'gasto') {
+      const ult = ajuste('ultimaMonedaViaje', '');
+      moneda = (viaje.monedas || []).includes(ult) ? ult : viaje.monedas?.[0] ?? '';
+    }
+    let texto = ed ? aTextoMonto(conTarjeta ? existente.original.montoC : existente.montoC) : '';
+    let bolsa = bolsaInicial(existente?.bolsa ?? opciones.bolsa ?? ajuste('ultimaBolsa', 'personal'));
     let cuenta = existente?.cuenta ?? ajuste('ultimaCuenta', 'efectivo');
+    let pago = conTarjeta ? 'tarjeta' : existente && !esBase(existente.moneda) ? existente.cuenta : ajuste('ultimoPagoDivisa', 'efectivo');
+    if (tipo === 'ingreso' && pago === 'tarjeta') pago = 'efectivo';
     let fecha = existente?.fecha ?? hoy();
     let categoriaId = existente?.categoriaId ?? null;
+    let viajeId = ed ? existente.viajeId ?? null : opciones.viajeId ?? (tipo === 'gasto' ? viaje?.id ?? null : null);
+    const viajeDe = () => estado.viajes.find(v => v.id === viajeId) ?? viaje;
+    const division = { personas: [], modo: 'iguales', montos: {} };
     const foto = { id: existente?.fotoId ?? null, nueva: null, quitada: false };
 
     const monto = h('div', { class: `monto-grande ${tipo}`, 'aria-live': 'polite' });
     const guardarBtn = h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : `Guardar ${tipo}`);
     const nota = h('input', { type: 'text', class: 'nota', placeholder: tipo === 'gasto' ? 'Nota: ¿en qué fue? (opcional)' : 'Nota: ¿de qué fue? (opcional)', value: existente?.nota ?? '', maxlength: 120, enterkeyhint: 'done' });
+    nota.hidden = !existente?.nota;
+    const chipNota = h('button', { type: 'button', class: 'chip', hidden: !nota.hidden, onClick: () => { nota.hidden = false; chipNota.hidden = true; nota.focus(); } }, '📝 Nota');
     const grid = h('div', { class: 'cats' });
+    const lineaDivisa = h('div', { class: 'linea-divisa' });
+    const cobrado = campoDinero(conTarjeta && !existente.estimado ? aTextoMonto(existente.montoC) : '', { onInput: () => pintarMonto() });
+    const tasaManual = campoDinero(existente?.tasa ? String(existente.tasa) : '', { onInput: () => pintarMonto() });
+    const filaDivisa = h('div', { class: 'chips' });
+    const txtLinea = h('small', { class: 'tenue' });
+    let claveLinea = '';
+
+    const tasa = () => tasaActual(valuacion(), moneda);
+    const extranjera = () => !esBase(moneda);
 
     function pintarMonto() {
-      monto.textContent = '$' + conMiles(texto || '0');
+      monto.textContent = simbolo(moneda || undefined) + conMiles(texto || '0');
       const c = aCentavos(texto || '0');
       guardarBtn.disabled = !(c > 0 && categoriaId);
+      // Equivalencia en moneda principal y, si hace falta, el cobro de la tarjeta o el tipo de cambio.
+      // La estructura solo se rehace si cambia el caso; así los campos no pierden el cursor al escribir.
+      if (!extranjera()) { claveLinea = ''; llenar(lineaDivisa); return; }
+      const t = tasa();
+      const manual = aCentavos(tasaManual.input.value) / 100;
+      const usar = t || (manual > 0 ? manual : 0);
+      const equiv = usar && c > 0 ? `≈ ${fmt(Math.round(c * usar))}` : '';
+      const clave = `${pago === 'tarjeta'}|${t > 0}|${moneda}`;
+      if (clave !== claveLinea) {
+        claveLinea = clave;
+        if (pago === 'tarjeta') llenar(lineaDivisa, h('label', { class: 'tasa-manual' }, h('small', null, `Te cobraron (${monedaBase()})`), cobrado.nodo), txtLinea,
+          !t && h('label', { class: 'tasa-manual', id: 'tasa-tarjeta' }, h('small', { class: 'tenue' }, `O a cuánto está: 1 ${moneda} =`), tasaManual.nodo));
+        else llenar(lineaDivisa, t ? txtLinea : h('label', { class: 'tasa-manual' }, h('small', { class: 'tenue' }, `Sin cambio registrado. 1 ${moneda} =`), tasaManual.nodo), !t && txtLinea);
+      }
+      if (pago === 'tarjeta') {
+        const real = aCentavos(cobrado.input.value) > 0;
+        txtLinea.textContent = real ? '' : usar ? `Si aún no lo sabes, se estima ${equiv}; luego lo corriges.` : '';
+        const filaTasa = lineaDivisa.querySelector('#tasa-tarjeta');
+        if (filaTasa) filaTasa.hidden = real;
+      } else {
+        txtLinea.textContent = t ? `${equiv} · ${textoTasa(moneda, t)} (lo que te costó)` : equiv;
+      }
+      txtLinea.hidden = !txtLinea.textContent;
     }
     function pintarCats() {
       const frec = frecuencias(estado.movimientos);
       const lista = estado.categorias
-        .filter(c => c.tipo === tipo && !c.archivada && (c.bolsa === 'ambas' || c.bolsa === bolsa))
+        .filter(c => c.tipo === tipo && !c.archivada && c.id !== 'tipo-cambio' && (c.bolsa === 'ambas' || c.bolsa === bolsa))
         .sort((a, b) => (frec.get(b.id) || 0) - (frec.get(a.id) || 0));
       if (categoriaId && !lista.some(c => c.id === categoriaId)) {
         const actual = categoria(categoriaId);
@@ -151,6 +224,62 @@ function formRapido(tipo) {
         type: 'button', class: `cat ${c.id === categoriaId ? 'sel' : ''}`, style: { '--c': c.color },
         onClick: () => { categoriaId = c.id; vibrar(); pintarCats(); pintarMonto(); },
       }, h('span', { class: 'cat-icono' }, c.icono), h('span', { class: 'cat-nombre' }, c.nombre))));
+    }
+    function pintarFilaDivisa() {
+      const muestraMoneda = usaViajes() || extranjera();
+      const v = viajeId ? viajeDe() : viaje;
+      const tenBanco = listaTenencias(valuacion()).some(x => x.moneda === moneda && x.cuenta === 'banco');
+      const opcPago = [['efectivo', `💵 ${moneda}`], (tenBanco || pago === 'banco') && ['banco', `🏦 ${moneda}`], tipo === 'gasto' && ['tarjeta', '💳 Tarjeta']].filter(Boolean);
+      llenar(filaDivisa,
+        muestraMoneda && selectMoneda(moneda, x => { moneda = x; if (x && !esBase(x) && tipo === 'gasto') fijarAjuste('ultimaMonedaViaje', x); pintarFilaDivisa(); pintarCuenta(); pintarMonto(); }, sugeridas([moneda])),
+        extranjera() && segmentos(opcPago, pago, x => { pago = x; pintarMonto(); }, 'mini'),
+        v && h('button', { type: 'button', class: `chip chip-viaje ${viajeId ? 'activo-chip' : ''}`, onClick: () => { viajeId = viajeId ? null : v.id; pintarFilaDivisa(); } },
+          viajeId ? `${v.emoji || '✈️'} ${v.nombre}` : `${v.emoji || '✈️'} Fuera del viaje`),
+        tipo === 'gasto' && !ed && usaDeudas() && h('button', { type: 'button', class: `chip ${division.personas.length ? 'activo-chip' : ''}`, onClick: abrirDivision },
+          division.personas.length ? `➗ Con ${division.personas.length}` : '➗ Dividir'));
+      filaDivisa.hidden = !filaDivisa.childElementCount;
+    }
+    const selCuenta = h('span');
+    function pintarCuenta() {
+      llenar(selCuenta, !extranjera() && segmentos([['efectivo', '💵'], ['banco', '🏦']], cuenta, v => { cuenta = v; }, 'mini'));
+    }
+    function abrirDivision() {
+      abrirHoja(cerrarD => {
+        const cont = h('div', { class: 'form' });
+        const nuevo = h('input', { type: 'text', placeholder: 'Nombre', list: 'dl-personas-div', maxlength: 40, autocapitalize: 'words', enterkeyhint: 'done' });
+        const agregar = () => {
+          const p = nuevo.value.trim();
+          if (!p || division.personas.some(x => clavePersona(x) === clavePersona(p))) { nuevo.value = ''; return; }
+          division.personas.push(p); nuevo.value = ''; pintar(); nuevo.focus();
+        };
+        nuevo.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); agregar(); } });
+        const pintar = () => {
+          const total = aCentavos(texto || '0') || 0;
+          const n = division.personas.length;
+          const iguales = partesIguales(total, n + 1);
+          const otros = division.modo === 'iguales' ? iguales.slice(1) : division.personas.map(p => aCentavos(division.montos[p] || '0') || 0);
+          const mia = total - otros.reduce((t, x) => t + x, 0);
+          llenar(cont,
+            barraHoja('Dividir el gasto', cerrarD, h('button', { class: 'btn-texto', onClick: () => { cerrarD(); pintarFilaDivisa(); } }, 'Listo')),
+            h('p', { class: 'tenue' }, `Total: ${fmt(total, { moneda })}. Tú pagaste todo; lo de cada quien se anota en «Me deben».`),
+            datalistPersonas('dl-personas-div'),
+            h('div', { class: 'fila-controles' }, nuevo, h('button', { type: 'button', class: 'btn chico', onClick: agregar }, '＋ Agregar')),
+            n > 0 && segmentos([['iguales', 'Partes iguales'], ['montos', 'Cada quien su monto']], division.modo, x => { division.modo = x; pintar(); }),
+            n > 0 && h('div', { class: 'lista grupo' }, division.personas.map((p, i) => h('div', { class: 'fila-mov estatica' },
+              h('span', { class: 'icono-cat avatar' }, (p[0] || '?').toLocaleUpperCase('es-MX')),
+              h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, p)),
+              division.modo === 'iguales' ? h('span', { class: 'fila-monto azul' }, fmt(otros[i], { moneda }))
+                : campoDinero(division.montos[p] ?? '', { onChange: e => { division.montos[p] = e.target.value; pintar(); } }, moneda).nodo,
+              h('button', { class: 'btn-icono', 'aria-label': `Quitar a ${p}`, onClick: () => { division.personas.splice(i, 1); delete division.montos[p]; pintar(); } }, '✕')))),
+            n > 0 && h('div', { class: 'resumen-venta' }, fila('Tu parte (tu gasto)', fmt(mia, { moneda }), `fuerte ${mia >= 0 ? '' : 'neg'}`),
+              fila('Te deben', fmt(total - mia, { moneda }), 'azul')),
+            n > 0 && mia < 0 && h('p', { class: 'pendiente-nota error' }, 'Las partes suman más que el total.'),
+            n > 0 && h('button', { class: 'btn-texto peligro-texto centro-bloque', onClick: () => { division.personas = []; division.montos = {}; cerrarD(); pintarFilaDivisa(); } }, 'No dividir'));
+        };
+        pintar();
+        setTimeout(() => nuevo.focus(), 300);
+        return cont;
+      }, { completa: true, alCerrar: pintarFilaDivisa });
     }
     function teclear(t) {
       vibrar(5);
@@ -167,20 +296,59 @@ function formRapido(tipo) {
       const montoC = aCentavos(texto || '0');
       if (!(montoC > 0)) return aviso('Escribe el monto.');
       if (!categoriaId) return aviso('Elige una categoría.');
+      const { moneda: _m, original: _o, estimado: _e, tasa: _t, viajeId: _v, ...previo } = existente || {};
+      const m = { ...previo, id: existente?.id ?? uid(), tipo, fecha, categoriaId, bolsa, nota: nota.value.trim(), creado: existente?.creado ?? Date.now() };
+      if (viajeId) m.viajeId = viajeId;
+      let t = 0;
+      if (!extranjera()) {
+        Object.assign(m, { montoC, cuenta });
+      } else {
+        t = tasa() || aCentavos(tasaManual.input.value) / 100 || 0;
+        if (pago === 'tarjeta') {
+          const real = aCentavos(cobrado.input.value);
+          if (real > 0) Object.assign(m, { montoC: real, cuenta: 'banco', original: { moneda, montoC } });
+          else if (t > 0) Object.assign(m, { montoC: Math.round(montoC * t), cuenta: 'banco', original: { moneda, montoC }, estimado: true });
+          else return aviso('Escribe cuánto te cobró el banco o a cuánto está la moneda.');
+        } else {
+          if (!t) return aviso(`Escribe a cuánto está el ${moneda}.`);
+          Object.assign(m, { moneda, montoC, cuenta: pago });
+          if (!tasa()) m.tasa = t;
+        }
+      }
       guardarBtn.disabled = true;
       const { fotoId, ops } = opsFoto(foto);
-      const m = { ...(existente || {}), id: existente?.id ?? uid(), tipo, montoC, fecha, categoriaId, bolsa, cuenta, nota: nota.value.trim(), fotoId, creado: existente?.creado ?? Date.now() };
-      ops.push({ tienda: 'movimientos', poner: m });
+      m.fotoId = fotoId;
+      let msj = ed ? 'Cambios guardados' : `${tipo === 'gasto' ? 'Gasto' : 'Ingreso'} de ${fmt(montoC, { moneda })} guardado`;
+      if (!ed && division.personas.length) {
+        const amigos = division.personas.map((p, i) => ({
+          persona: p, montoC: division.modo === 'iguales' ? partesIguales(montoC, division.personas.length + 1)[i + 1] : aCentavos(division.montos[p] || '0') || 0,
+        })).filter(a => a.montoC > 0);
+        if (amigos.reduce((s, a) => s + a.montoC, 0) > montoC) { guardarBtn.disabled = false; return aviso('Las partes suman más que el total.'); }
+        const r = dividirGasto(m, amigos, t);
+        for (const x of r.movs) ops.push({ tienda: 'movimientos', poner: x });
+        for (const d of r.deudas) ops.push({ tienda: 'deudas', poner: d });
+        msj = `Gasto dividido: ${nombresJuntos(amigos.map(a => a.persona))} te ${amigos.length === 1 ? 'debe' : 'deben'} ${fmt(r.deudas.reduce((s, d) => s + d.montoC, 0))}`;
+      } else {
+        ops.push({ tienda: 'movimientos', poner: m });
+      }
       const deshacer = await guardarConDeshacer(ops);
       fijarAjuste('ultimaBolsa', bolsa);
-      fijarAjuste('ultimaCuenta', cuenta);
+      if (!extranjera()) fijarAjuste('ultimaCuenta', cuenta);
+      else if (tipo === 'gasto') fijarAjuste('ultimoPagoDivisa', pago);
       cerrar();
       vibrar(15);
-      aviso(ed ? 'Cambios guardados' : `${tipo === 'gasto' ? 'Gasto' : 'Ingreso'} de ${fmt(montoC)} guardado`, { accion: 'Deshacer', alAccion: deshacer });
+      aviso(msj, { accion: 'Deshacer', alAccion: deshacer });
     }
     async function borrar() {
       const ops = [{ tienda: 'movimientos', borrar: existente.id }];
       if (existente.fotoId) ops.push({ tienda: 'fotos', borrar: existente.fotoId });
+      const deudasGrupo = existente.grupoId ? estado.deudas.filter(d => d.grupoId === existente.grupoId) : [];
+      if (deudasGrupo.length) {
+        const ok = await confirmar('¿Borrar este gasto dividido?', `También se borra lo que te deben ${nombresJuntos(deudasGrupo.map(d => d.persona))} por este gasto, con sus pagos.`, { si: 'Borrar todo', peligro: true });
+        if (!ok) return;
+        const ids = new Set(deudasGrupo.map(d => d.id));
+        ops.push(...deudasGrupo.map(d => ({ tienda: 'deudas', borrar: d.id })), ...estado.movimientos.filter(x => ids.has(x.deudaId)).map(x => ({ tienda: 'movimientos', borrar: x.id })));
+      }
       const deshacer = await guardarConDeshacer(ops);
       cerrar();
       aviso('Movimiento borrado', { accion: 'Deshacer', alAccion: deshacer });
@@ -191,12 +359,16 @@ function formRapido(tipo) {
 
     const cont = h('div', { class: 'form-rapido' },
       monto,
+      lineaDivisa,
       h('div', { class: 'chips' },
-        segmentos(OPC_BOLSA, bolsa, v => { bolsa = v; pintarCats(); pintarMonto(); }, 'mini'),
-        segmentos([['efectivo', '💵'], ['banco', '🏦']], cuenta, v => { cuenta = v; }, 'mini'),
+        selBolsa(bolsa, v => { bolsa = v; pintarCats(); pintarMonto(); }),
+        selCuenta,
         chipFecha(fecha, v => { fecha = v; }),
-        chipFoto(foto)),
+        chipFoto(foto),
+        chipNota),
+      filaDivisa,
       grid,
+      ed && existente.divididoCon?.length && h('small', { class: 'tenue centro' }, `Dividido con ${nombresJuntos(existente.divididoCon)}. Aquí solo está tu parte; lo de ellos está en Deudas.`),
       nota,
       teclado,
       h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: borrar }, 'Borrar'), guardarBtn));
@@ -204,7 +376,7 @@ function formRapido(tipo) {
     // Teclado físico (útil en computadora).
     const alTecla = e => {
       if (!cont.isConnected) return document.removeEventListener('keydown', alTecla);
-      if (e.target.matches('input, textarea, select')) return;
+      if (e.target.matches('input, textarea, select') || document.querySelectorAll('.hoja').length > 1) return;
       if (/^[0-9]$/.test(e.key)) teclear(e.key);
       else if (e.key === '.' || e.key === ',') teclear('.');
       else if (e.key === 'Backspace') teclear('⌫');
@@ -214,8 +386,11 @@ function formRapido(tipo) {
     };
     document.addEventListener('keydown', alTecla);
 
+    pintarCuenta();
+    pintarFilaDivisa();
     pintarCats();
     pintarMonto();
+    if (opciones.dividir) setTimeout(abrirDivision, 350);
     return cont;
   };
 }
@@ -351,50 +526,111 @@ function formVenta(v, cerrar) {
       h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : 'Guardar venta')));
 }
 
-// ---------- Me deben (préstamo u otra cosa) ----------
+// ---------- Deudas: «Me deben» y «Yo debo» ----------
+
+const ORIGEN = { venta: 'Venta', prestamo: 'Préstamo', otro: null, dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado' };
+const ICONO_ORIGEN = { venta: '🏷️', prestamo: '🤝', otro: '🧾', dividido: '➗', prestado: '💵', fiado: '🧾' };
+const conOriginal = d => (d.original ? ` (${fmt(d.original.montoC, { moneda: d.original.moneda })})` : '');
 
 function formDeuda(d, cerrar, opciones = {}) {
   const ed = !!d;
-  let origen = d?.origen ?? (opciones.persona ? 'otro' : 'prestamo');
+  let dir = d?.direccion ?? opciones.direccion ?? estado.dirDeudas ?? 'me-deben';
+  const origenInicial = x => (x === 'yo-debo' ? 'prestado' : opciones.persona ? 'otro' : 'prestamo');
+  let origen = d?.origen ?? origenInicial(dir);
   const movPrestamo = d ? estado.movimientos.find(m => m.id === `${d.id}-p`) : null;
   let cuenta = movPrestamo?.cuenta ?? ajuste('ultimaCuenta', 'efectivo');
-  let bolsa = d?.bolsa ?? opciones.bolsa ?? 'personal';
+  let bolsa = bolsaInicial(d?.bolsa ?? opciones.bolsa ?? 'personal');
   let fecha = d?.fecha ?? hoy();
-  const persona = h('input', { type: 'text', value: d?.persona ?? opciones.persona ?? '', placeholder: 'Nombre', list: 'dl-personas-d', maxlength: 60, autocapitalize: 'words' });
-  const concepto = h('input', { type: 'text', value: d?.concepto ?? '', placeholder: opciones.persona ? 'Ej. La comida del viernes' : 'Ej. Le presté para la renta', maxlength: 80 });
-  const monto = campoDinero(d ? aTextoMonto(d.montoC) : '');
-  const bloqueCuenta = h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, '¿De dónde salió el dinero?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; }));
-  const pintarOrigen = () => { bloqueCuenta.hidden = origen !== 'prestamo'; };
+  let categoriaId = d?.categoriaId ?? null;
+  let conPlazos = !!d?.plazos;
+  let frecuencia = d?.plazos?.frecuencia ?? 'mensual';
+  let primerPago = d?.plazos?.primerPago ?? sumarMesesAFecha(hoy(), 1);
 
-  async function alGuardar() {
-    const montoC = aCentavos(monto.input.value);
-    if (!persona.value.trim()) return aviso('Escribe quién te debe.');
-    if (!(montoC > 0)) return aviso('Escribe cuánto te debe.');
-    const deuda = { ...(d || {}), id: d?.id ?? uid(), persona: persona.value.trim(), concepto: concepto.value.trim(), montoC, fecha, origen, bolsa, creado: d?.creado ?? Date.now() };
-    const ops = [{ tienda: 'deudas', poner: deuda }];
-    if (origen === 'prestamo') ops.push({ tienda: 'movimientos', poner: movimientoPrestamo(deuda, cuenta) });
-    else if (movPrestamo) ops.push({ tienda: 'movimientos', borrar: movPrestamo.id });
-    const deshacer = await guardarConDeshacer(ops);
-    cerrar();
-    aviso(ed ? 'Cambios guardados' : `Anotado: ${deuda.persona} te debe ${fmt(montoC)}`, { accion: 'Deshacer', alAccion: deshacer });
+  const persona = h('input', { type: 'text', value: d?.persona ?? opciones.persona ?? '', maxlength: 60, autocapitalize: 'words', list: 'dl-personas-d' });
+  const concepto = h('input', { type: 'text', value: d?.concepto ?? '', maxlength: 80 });
+  const monto = campoDinero(d ? aTextoMonto(d.montoC) : '', { onInput: () => pintarPlazo() });
+  const nPagos = h('input', { type: 'number', inputmode: 'numeric', min: 2, max: 120, value: d?.plazos?.n ?? '', placeholder: 'Ej. 6', class: 'input-num', onInput: () => pintarPlazo() });
+  const montoPlazo = campoDinero(d?.plazos ? aTextoMonto(d.plazos.montoC) : '');
+  const vence = h('input', { type: 'date', value: d?.vence ?? '', class: 'input-fecha' });
+  const selCat = h('select', { class: 'select', onChange: e => { categoriaId = e.target.value; } });
+  const cont = h('div', { class: 'form' });
+
+  function pintarPlazo() {
+    const n = parseInt(nPagos.value, 10), total = aCentavos(monto.input.value);
+    montoPlazo.input.placeholder = n > 1 && total > 0 ? aTextoMonto(Math.ceil(total / n)) : '0.00';
+  }
+  function pintarCats() {
+    const lista = estado.categorias.filter(c => c.tipo === 'gasto' && !c.archivada && c.id !== 'tipo-cambio' && (c.bolsa === 'ambas' || c.bolsa === bolsa));
+    if (!categoriaId || !lista.some(c => c.id === categoriaId)) categoriaId = lista.find(c => c.id === (bolsa === 'negocio' ? 'material' : 'otros-gastos'))?.id ?? lista[0]?.id;
+    selCat.replaceChildren(...lista.map(c => h('option', { value: c.id, selected: c.id === categoriaId }, `${c.icono} ${c.nombre}`)));
   }
 
-  pintarOrigen();
-  const yaDebe = !ed && opciones.persona
-    ? agruparPorPersona(estado.deudas, estado.movimientos).find(g => g.clave === clavePersona(opciones.persona))
-    : null;
-  return h('div', { class: 'form' },
-    datalistPersonas('dl-personas-d'),
-    campo('¿Quién te debe?', persona),
-    yaDebe?.pendiente > 0 && h('p', { class: 'pendiente-nota' }, `${yaDebe.persona} ya te debe ${fmt(yaDebe.pendiente)}. Esto se suma a su total.`),
-    campo('¿Cuánto?', monto.nodo),
-    campo('¿Por qué?', concepto),
-    segmentos([['prestamo', '🤝 Le presté dinero'], ['otro', '🧾 Me debe por otra cosa']], origen, x => { origen = x; pintarOrigen(); }),
-    bloqueCuenta,
-    h('div', { class: 'fila-controles' }, segmentos(OPC_BOLSA, bolsa, x => { bolsa = x; }, 'mini'), chipFecha(fecha, x => { fecha = x; })),
-    h('p', { class: 'tenue' }, 'Para lo que te deben de una venta no uses esto: regístralo en «Venta» y pon cuánto te pagaron ya.'),
-    h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: () => { cerrar(); borrarDeuda(d); } }, 'Borrar'),
-      h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : 'Anotar')));
+  function pintar() {
+    const yo = dir === 'yo-debo';
+    persona.placeholder = yo ? 'Persona, tienda o proveedor' : 'Nombre';
+    concepto.placeholder = yo ? (origen === 'prestado' ? 'Ej. Para la renta' : 'Ej. Material de la obra') : opciones.persona ? 'Ej. La comida del viernes' : 'Ej. Le presté para la renta';
+    const yaDebe = !ed && opciones.persona
+      ? agruparPorPersona(estado.deudas.filter(x => (x.direccion ?? 'me-deben') === dir), estado.movimientos).find(g => g.clave === clavePersona(opciones.persona))
+      : null;
+    const quiereCuenta = (!yo && origen === 'prestamo') || (yo && origen === 'prestado');
+    pintarCats();
+    llenar(cont,
+      datalistPersonas('dl-personas-d'),
+      !ed && !opciones.persona && segmentos([['me-deben', '🙋 Me deben'], ['yo-debo', '🫵 Yo debo']], dir, x => { dir = x; origen = origenInicial(x); pintar(); }),
+      campo(yo ? '¿A quién le debes?' : '¿Quién te debe?', persona),
+      yaDebe?.pendiente > 0 && h('p', { class: 'pendiente-nota' }, `${yo ? `Ya le debes a ${yaDebe.persona}` : `${yaDebe.persona} ya te debe`} ${fmt(yaDebe.pendiente)}. Esto se suma a su total.`),
+      campo('¿Cuánto?', monto.nodo, d?.original ? `Original: ${fmt(d.original.montoC, { moneda: d.original.moneda })}` : null),
+      campo('¿Por qué?', concepto),
+      d?.origen === 'dividido' ? h('p', { class: 'tenue' }, '➗ Viene de un gasto que dividiste.')
+        : yo ? segmentos([['prestado', '💵 Me prestaron'], ['fiado', '🧾 Me fiaron / proveedor']], origen, x => { origen = x; pintar(); })
+          : segmentos([['prestamo', '🤝 Le presté dinero'], ['otro', '🧾 Me debe por otra cosa']], origen, x => { origen = x; pintar(); }),
+      quiereCuenta && h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, yo ? '¿Dónde entró el dinero?' : '¿De dónde salió el dinero?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; })),
+      yo && origen === 'prestado' && h('small', { class: 'tenue' }, 'No cuenta como ingreso; cuando lo devuelvas, tampoco cuenta como gasto.'),
+      yo && origen === 'fiado' && campo('¿De qué es?', selCat, 'Cada pago cuenta como gasto de esta categoría el mes en que pagas.'),
+      yo && interruptor('Lo pago a plazos', conPlazos, v => { conPlazos = v; pintar(); }, 'Ej. 6 pagos mensuales'),
+      yo && conPlazos && h('div', { class: 'plazos' },
+        h('div', { class: 'fila-controles' }, campo('¿Cuántos pagos?', nPagos), campo('De cuánto cada uno', montoPlazo.nodo)),
+        segmentos(Object.entries(FRECUENCIAS).map(([k, v]) => [k, v[0].toUpperCase() + v.slice(1)]), frecuencia, x => { frecuencia = x; }, 'mini'),
+        h('div', { class: 'fila-controles' }, h('span', { class: 'etiqueta' }, 'Primer pago:'), chipFecha(primerPago, x => { primerPago = x; }, '🗓️ '))),
+      yo && !conPlazos && campo('¿Para cuándo? (opcional)', vence, 'Te avisa en Inicio una semana antes.'),
+      h('div', { class: 'fila-controles' }, selBolsa(bolsa, x => { bolsa = x; pintar(); }), chipFecha(fecha, x => { fecha = x; })),
+      !yo && h('p', { class: 'tenue' }, 'Para lo que te deben de una venta no uses esto: regístralo en «Venta» y pon cuánto te pagaron ya.'),
+      h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: () => { cerrar(); borrarDeuda(d); } }, 'Borrar'),
+        h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : 'Anotar')));
+    pintarPlazo();
+  }
+
+  async function alGuardar() {
+    const yo = dir === 'yo-debo';
+    const montoC = aCentavos(monto.input.value);
+    if (!persona.value.trim()) return aviso(yo ? 'Escribe a quién le debes.' : 'Escribe quién te debe.');
+    if (!(montoC > 0)) return aviso('Escribe cuánto.');
+    const { plazos: _p, vence: _v, categoriaId: _c, ...previo } = d || {};
+    const deuda = { ...previo, id: d?.id ?? uid(), direccion: dir, persona: persona.value.trim(), concepto: concepto.value.trim(), montoC, fecha, origen, bolsa, creado: d?.creado ?? Date.now() };
+    if (yo && origen === 'fiado') deuda.categoriaId = categoriaId;
+    if (yo && conPlazos) {
+      const n = parseInt(nPagos.value, 10);
+      if (!(n >= 2 && n <= 120)) return aviso('Escribe cuántos pagos son (de 2 a 120).');
+      const cada = aCentavos(montoPlazo.input.value);
+      deuda.plazos = { n, montoC: cada > 0 ? cada : Math.ceil(montoC / n), frecuencia, primerPago };
+    } else if (yo && vence.value) deuda.vence = vence.value;
+    const ops = [{ tienda: 'deudas', poner: deuda }];
+    const quierePrestamo = (!yo && origen === 'prestamo') || (yo && origen === 'prestado');
+    if (origen !== 'dividido') {
+      if (quierePrestamo) ops.push({ tienda: 'movimientos', poner: movimientoPrestamo(deuda, cuenta) });
+      else if (movPrestamo) ops.push({ tienda: 'movimientos', borrar: movPrestamo.id });
+    }
+    // Si cambió la dirección, el tipo o la categoría, los pagos ya hechos se rehacen con las reglas nuevas.
+    for (const a of estadoDeuda(deuda, estado.movimientos).abonos) {
+      ops.push({ tienda: 'movimientos', poner: movimientoAbono(deuda, { id: a.id, montoC: a.montoC, cuenta: a.cuenta, fecha: a.fecha, creado: a.creado }) });
+    }
+    const deshacer = await guardarConDeshacer(ops);
+    cerrar();
+    aviso(ed ? 'Cambios guardados' : yo ? `Anotado: le debes ${fmt(montoC)} a ${deuda.persona}` : `Anotado: ${deuda.persona} te debe ${fmt(montoC)}`, { accion: 'Deshacer', alAccion: deshacer });
+  }
+
+  pintar();
+  return cont;
 }
 
 async function borrarDeuda(d) {
@@ -403,19 +639,34 @@ async function borrarDeuda(d) {
     if (v) return abrirCaptura('venta', v);
   }
   const relacionados = estado.movimientos.filter(m => m.deudaId === d.id);
-  const ok = await confirmar(`¿Borrar lo que te debe ${d.persona}?`, relacionados.length ? `También se borran ${relacionados.length} movimiento(s) ligados (préstamo y pagos).` : null, { si: 'Borrar', peligro: true });
+  const titulo = esYoDebo(d) ? `¿Borrar lo que le debes a ${d.persona}?` : `¿Borrar lo que te debe ${d.persona}?`;
+  const ok = await confirmar(titulo, relacionados.length ? `También se borran ${relacionados.length} movimiento(s) ligados (préstamo y pagos).` : null, { si: 'Borrar', peligro: true });
   if (!ok) return;
   const deshacer = await guardarConDeshacer([{ tienda: 'deudas', borrar: d.id }, ...relacionados.map(m => ({ tienda: 'movimientos', borrar: m.id }))]);
   aviso('Borrado', { accion: 'Deshacer', alAccion: deshacer });
 }
 
-/** Detalle de lo que alguien te debe, con sus pagos. */
+/** Textos según la dirección de la deuda. */
+const T = yo => (yo
+  ? { debe: x => `Le debes ${x}`, pagoTodo: '✅ Ya le pagaste todo', btnTodo: '✅ Ya le pagué todo', btnParte: 'Le di una parte', pagos: 'Pagos que hiciste', ninguno: 'Aún no le has pagado nada.', pagado: x => `Has pagado ${x}`, signo: '−', icono: '💸', otra: '＋ Le debo otra cosa', lo: 'Lo que le debes' }
+  : { debe: x => `Te debe ${x}`, pagoTodo: '✅ Ya te pagó todo', btnTodo: '✅ Ya me pagó todo', btnParte: 'Me dio una parte', pagos: 'Pagos recibidos', ninguno: 'Aún no te ha pagado nada.', pagado: x => `Ha pagado ${x}`, signo: '+', icono: '💰', otra: '＋ Me debe otra cosa', lo: 'Lo que te debe' });
+
+function textoPlazos(d, e) {
+  const ep = estadoPlazos(d, e);
+  if (!ep) return d.vence && !e.pagada ? h('p', { class: d.vence < hoy() ? 'neg' : 'tenue' }, `Para el ${fechaCorta(d.vence)}`) : null;
+  if (!ep.siguiente) return h('p', { class: 'tenue' }, `${ep.n} de ${ep.n} pagos hechos`);
+  const s = ep.siguiente;
+  return h('p', { class: s.vencido ? 'neg' : 'tenue' }, `Pago ${s.numero} de ${ep.n} · ${s.vencido ? 'venció' : 'toca'} el ${fechaCorta(s.fecha)} · ${fmt(s.montoC)}`);
+}
+
+/** Detalle de una deuda, con sus pagos. */
 export function abrirDeuda(id) {
   abrirHoja(cerrar => {
     const cont = h('div', { class: 'detalle-deuda' });
     const pintar = () => {
       const d = estado.deudas.find(x => x.id === id);
       if (!d) { cerrar(); return; }
+      const yo = esYoDebo(d), t = T(yo);
       const e = estadoDeuda(d, estado.movimientos);
       const editar = () => {
         cerrar();
@@ -425,21 +676,22 @@ export function abrirDeuda(id) {
       llenar(cont,
         barraHoja(d.persona, cerrar, h('button', { class: 'btn-texto', onClick: editar }, 'Editar')),
         h('div', { class: 'deuda-cabeza' },
-          e.pagada ? h('p', { class: 'grande pos' }, '✅ Ya te pagó todo') : h('p', { class: 'grande' }, `Te debe ${fmt(e.pendiente)}`),
-          h('p', { class: 'tenue' }, [d.concepto, d.origen === 'venta' ? 'Venta' : d.origen === 'prestamo' ? 'Préstamo' : null, `desde el ${fechaCorta(d.fecha)}`].filter(Boolean).join(' · ')),
+          e.pagada ? h('p', { class: 'grande pos' }, t.pagoTodo) : h('p', { class: `grande ${yo ? 'neg' : ''}` }, t.debe(fmt(e.pendiente))),
+          h('p', { class: 'tenue' }, [d.concepto, ORIGEN[d.origen], `desde el ${fechaCorta(d.fecha)}`].filter(Boolean).join(' · ') + conOriginal(d)),
+          textoPlazos(d, e),
           barraProgreso(d.montoC ? e.abonado / d.montoC : 1, 'var(--verde)'),
-          h('p', { class: 'tenue' }, `Ha pagado ${fmt(e.abonado)} de ${fmt(d.montoC)}`)),
+          h('p', { class: 'tenue' }, `${t.pagado(fmt(e.abonado))} de ${fmt(d.montoC)}`)),
         !e.pagada && h('div', { class: 'acciones dobles' },
-          h('button', { class: 'btn primario', onClick: () => abrirAbono(d, true) }, '✅ Ya me pagó todo'),
-          h('button', { class: 'btn secundario', onClick: () => abrirAbono(d, false) }, 'Me dio una parte')),
-        h('h3', { class: 'titulo-chico' }, 'Pagos recibidos'),
+          h('button', { class: 'btn primario', onClick: () => abrirAbono(d, true) }, t.btnTodo),
+          h('button', { class: 'btn secundario', onClick: () => abrirAbono(d, false) }, t.btnParte)),
+        h('h3', { class: 'titulo-chico' }, t.pagos),
         e.abonos.length
           ? h('div', { class: 'lista' }, [...e.abonos].reverse().map(a => h('div', { class: 'fila-mov estatica' },
-            h('span', { class: 'icono-cat', style: { background: '#29A36A22' } }, '💰'),
+            h('span', { class: 'icono-cat', style: { background: yo ? '#cf4f3322' : '#29A36A22' } }, t.icono),
             h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, fechaAmigable(a.fecha)), h('span', { class: 'fila-sub' }, CUENTAS[a.cuenta]?.nombre)),
-            h('span', { class: 'fila-monto pos' }, '+' + fmt(a.montoC)),
+            h('span', { class: `fila-monto ${yo ? 'neg' : 'pos'}` }, t.signo + fmt(a.montoC)),
             h('button', { class: 'btn-icono', 'aria-label': 'Borrar pago', onClick: async () => { const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', borrar: a.id }]); aviso('Pago borrado', { accion: 'Deshacer', alAccion: deshacer }); } }, '✕'))))
-          : h('p', { class: 'tenue centro' }, 'Aún no te ha pagado nada.'),
+          : h('p', { class: 'tenue centro' }, t.ninguno),
         h('button', { class: 'btn-texto peligro-texto centro-bloque', onClick: () => { cerrar(); borrarDeuda(d); } }, d.ventaId ? 'Ver la venta' : 'Borrar'));
     };
     const quitar = alCambiar(() => { if (cont.isConnected) pintar(); else quitar(); });
@@ -448,41 +700,44 @@ export function abrirDeuda(id) {
   }, { completa: true });
 }
 
-// ---------- Me deben: todo lo de una persona ----------
+// ---------- Todo lo de una persona ----------
 
-function grupoPersona(clave) {
-  const vista = ajuste('vista', 'todo');
-  return agruparPorPersona(estado.deudas.filter(d => enVista(d.bolsa, vista)), estado.movimientos).find(g => g.clave === clave);
+function grupoPersona(clave, dir) {
+  const vista = vistaActual();
+  return agruparPorPersona(estado.deudas.filter(d => (d.direccion ?? 'me-deben') === dir && enVista(d.bolsa, vista)), estado.movimientos).find(g => g.clave === clave);
 }
 
-const ORIGEN = { venta: 'Venta', prestamo: 'Préstamo', otro: null };
-
-/** Todo lo que te debe una persona: cada cosa por separado, su total y los pagos. */
-export function abrirPersona(clave) {
+/** Todo lo que te debe (o le debes a) una persona: cada cosa por separado, su total y los pagos. */
+export function abrirPersona(clave, dir = 'me-deben') {
+  const yo = dir === 'yo-debo', t = T(yo);
   abrirHoja(cerrar => {
     const cont = h('div', { class: 'detalle-deuda' });
-    const filaConcepto = ({ d, e }) => h('button', { class: `fila-mov ${e.pagada ? 'pagada' : ''}`, onClick: () => abrirDeuda(d.id) },
-      h('span', { class: 'icono-cat', style: { background: e.pagada ? '#29A36A22' : '#2E86AB22' } }, e.pagada ? '✅' : d.origen === 'venta' ? '🏷️' : d.origen === 'prestamo' ? '🤝' : '🧾'),
-      h('span', { class: 'fila-texto' },
-        h('span', { class: 'fila-titulo' }, d.concepto || 'Sin concepto'),
-        h('span', { class: 'fila-sub' }, [fechaCorta(d.fecha), ORIGEN[d.origen], !e.pagada && e.abonado > 0 ? `pagó ${fmt(e.abonado)} de ${fmt(d.montoC)}` : null].filter(Boolean).join(' · '))),
-      h('span', { class: `fila-monto ${e.pagada ? 'tenue' : 'azul'}` }, fmt(e.pagada ? d.montoC : e.pendiente)));
+    const filaConcepto = ({ d, e }) => {
+      const ep = !e.pagada && estadoPlazos(d, e);
+      return h('button', { class: `fila-mov ${e.pagada ? 'pagada' : ''}`, onClick: () => abrirDeuda(d.id) },
+        h('span', { class: 'icono-cat', style: { background: e.pagada ? '#29A36A22' : yo ? '#cf4f3322' : '#2E86AB22' } }, e.pagada ? '✅' : ICONO_ORIGEN[d.origen] ?? '🧾'),
+        h('span', { class: 'fila-texto' },
+          h('span', { class: 'fila-titulo' }, d.concepto || 'Sin concepto'),
+          h('span', { class: 'fila-sub' }, [fechaCorta(d.fecha), ORIGEN[d.origen], ep?.siguiente ? `pago ${ep.siguiente.numero} de ${ep.n}` : null,
+            !e.pagada && e.abonado > 0 ? `${yo ? 'pagaste' : 'pagó'} ${fmt(e.abonado)} de ${fmt(d.montoC)}` : null].filter(Boolean).join(' · ') + conOriginal(d))),
+        h('span', { class: `fila-monto ${e.pagada ? 'tenue' : yo ? 'neg' : 'azul'}` }, fmt(e.pagada ? d.montoC : e.pendiente)));
+    };
     const pintar = () => {
-      const g = grupoPersona(clave);
+      const g = grupoPersona(clave, dir);
       if (!g) { cerrar(); return; }
       const pagadas = g.items.filter(x => x.e.pagada);
       const n = g.items.length;
       llenar(cont,
         barraHoja(g.persona, cerrar),
         h('div', { class: 'deuda-cabeza' },
-          g.pendiente > 0 ? h('p', { class: 'grande' }, `Te debe ${fmt(g.pendiente)}`) : h('p', { class: 'grande pos' }, '✅ Ya te pagó todo'),
-          h('p', { class: 'tenue' }, `${n} cosa${n === 1 ? '' : 's'} anotada${n === 1 ? '' : 's'} · ha pagado ${fmt(g.abonado)} de ${fmt(g.total)}`),
+          g.pendiente > 0 ? h('p', { class: `grande ${yo ? 'neg' : ''}` }, t.debe(fmt(g.pendiente))) : h('p', { class: 'grande pos' }, t.pagoTodo),
+          h('p', { class: 'tenue' }, `${n} cosa${n === 1 ? '' : 's'} anotada${n === 1 ? '' : 's'} · ${t.pagado(fmt(g.abonado)).toLowerCase()} de ${fmt(g.total)}`),
           barraProgreso(g.total ? g.abonado / g.total : 1, 'var(--verde)')),
         g.pendiente > 0 && h('div', { class: 'acciones dobles' },
-          h('button', { class: 'btn primario', onClick: () => abrirAbonoPersona(clave, true) }, '✅ Ya me pagó todo'),
-          h('button', { class: 'btn secundario', onClick: () => abrirAbonoPersona(clave, false) }, 'Me dio una parte')),
-        h('button', { class: 'btn secundario ancho', onClick: () => abrirCaptura('deuda', null, { persona: g.persona, bolsa: g.items.at(-1).d.bolsa }) }, '＋ Me debe otra cosa'),
-        h('h3', { class: 'titulo-chico' }, 'Lo que te debe'),
+          h('button', { class: 'btn primario', onClick: () => abrirAbonoPersona(clave, dir, true) }, t.btnTodo),
+          h('button', { class: 'btn secundario', onClick: () => abrirAbonoPersona(clave, dir, false) }, t.btnParte)),
+        h('button', { class: 'btn secundario ancho', onClick: () => abrirCaptura('deuda', null, { persona: g.persona, bolsa: g.items.at(-1).d.bolsa, direccion: dir, fijo: true }) }, t.otra),
+        h('h3', { class: 'titulo-chico' }, t.lo),
         g.pendientes.length ? h('div', { class: 'lista grupo' }, g.pendientes.map(filaConcepto)) : h('p', { class: 'tenue centro' }, 'Nada pendiente 🙌'),
         pagadas.length > 0 && h('details', { class: 'pagadas' }, h('summary', null, `Ya pagado (${pagadas.length})`), h('div', { class: 'lista grupo' }, pagadas.map(filaConcepto))));
     };
@@ -492,58 +747,156 @@ export function abrirPersona(clave) {
   }, { completa: true });
 }
 
-/** Pago de una persona que debe varias cosas: se abona primero a lo más antiguo. */
-function abrirAbonoPersona(clave, completo) {
-  const g = grupoPersona(clave);
-  if (!g || g.pendiente <= 0) return;
+/** Hoja para registrar un pago (de una deuda o de varias de la misma persona). */
+function hojaPago({ yo, persona, pendiente, sugerido, nota, alRegistrar }) {
   let cuenta = ajuste('ultimaCuenta', 'efectivo');
   let fecha = hoy();
-  const monto = campoDinero(completo ? aTextoMonto(g.pendiente) : '');
+  const monto = campoDinero(sugerido ? aTextoMonto(sugerido) : '');
   abrirHoja(cerrar => {
     async function alGuardar() {
       const montoC = aCentavos(monto.input.value);
-      if (!(montoC > 0)) return aviso('Escribe cuánto te pagó.');
-      if (montoC > g.pendiente) return aviso(`Te debe ${fmt(g.pendiente)}; no puede pagar más que eso.`);
-      const ops = repartirPago(g.pendientes, montoC).map(x => ({ tienda: 'movimientos', poner: movimientoAbono(x.deuda, { id: uid(), montoC: x.montoC, cuenta, fecha }) }));
-      const deshacer = await guardarConDeshacer(ops);
+      if (!(montoC > 0)) return aviso('Escribe cuánto.');
+      if (montoC > pendiente) return aviso(`${yo ? 'Le debes' : 'Te debe'} ${fmt(pendiente)}; el pago no puede ser mayor.`);
+      const deshacer = await guardarConDeshacer(alRegistrar(montoC, cuenta, fecha));
       cerrar();
       vibrar(20);
-      aviso(montoC === g.pendiente ? `🎉 ${g.persona} ya te pagó todo` : `Pago de ${fmt(montoC)} registrado`, { accion: 'Deshacer', alAccion: deshacer });
+      aviso(montoC === pendiente ? (yo ? `🎉 Ya le pagaste todo a ${persona}` : `🎉 ${persona} ya te pagó todo`) : `Pago de ${fmt(montoC)} registrado`, { accion: 'Deshacer', alAccion: deshacer });
     }
     return h('div', { class: 'form' },
-      h('h2', { class: 'titulo-hoja' }, completo ? `${g.persona} te pagó todo` : `¿Cuánto te dio ${g.persona}?`),
-      campo('Monto', monto.nodo, `Te debe en total: ${fmt(g.pendiente)}`),
-      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, '¿Dónde lo recibiste?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; })),
+      h('h2', { class: 'titulo-hoja' }, sugerido === pendiente ? (yo ? `Le pagaste todo a ${persona}` : `${persona} te pagó todo`) : yo ? `¿Cuánto le diste a ${persona}?` : `¿Cuánto te dio ${persona}?`),
+      campo('Monto', monto.nodo, `${yo ? 'Le debes' : 'Te debe'} en total: ${fmt(pendiente)}`),
+      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, yo ? '¿De dónde salió el dinero?' : '¿Dónde lo recibiste?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; })),
       h('div', { class: 'fila-controles' }, chipFecha(fecha, x => { fecha = x; })),
-      !completo && g.pendientes.length > 1 && h('p', { class: 'tenue' }, 'Como te debe varias cosas, el pago se abona primero a la más antigua.'),
+      nota && h('p', { class: 'tenue' }, nota),
       h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: alGuardar }, 'Registrar pago')));
+  });
+}
+
+function notaPago(d) {
+  if (esYoDebo(d)) return d.origen === 'fiado' ? `Cuenta como gasto de «${categoria(d.categoriaId)?.nombre ?? 'Otros'}» el mes en que pagas.` : 'Devolver un préstamo no cuenta como gasto.';
+  return ['prestamo', 'dividido'].includes(d.origen) ? 'Como fue un préstamo, este dinero regresa a tu cuenta pero no cuenta como ingreso.' : null;
+}
+
+/** Pago de una persona con varias cosas: se abona primero a lo más antiguo. */
+function abrirAbonoPersona(clave, dir, completo) {
+  const g = grupoPersona(clave, dir);
+  if (!g || g.pendiente <= 0) return;
+  hojaPago({
+    yo: dir === 'yo-debo', persona: g.persona, pendiente: g.pendiente, sugerido: completo ? g.pendiente : null,
+    nota: !completo && g.pendientes.length > 1 ? 'Como son varias cosas, el pago se abona primero a la más antigua.' : notaPago(g.pendientes[0].d),
+    alRegistrar: (montoC, cuenta, fecha) => repartirPago(g.pendientes, montoC).map(x => ({ tienda: 'movimientos', poner: movimientoAbono(x.deuda, { id: uid(), montoC: x.montoC, cuenta, fecha }) })),
   });
 }
 
 function abrirAbono(d, completo) {
   const e = estadoDeuda(d, estado.movimientos);
-  let cuenta = ajuste('ultimaCuenta', 'efectivo');
-  let fecha = hoy();
-  const monto = campoDinero(completo ? aTextoMonto(e.pendiente) : '');
-  abrirHoja(cerrar => {
-    async function alGuardar() {
-      const montoC = aCentavos(monto.input.value);
-      if (!(montoC > 0)) return aviso('Escribe cuánto te pagó.');
-      if (montoC > e.pendiente) return aviso(`Te debe ${fmt(e.pendiente)}; no puede pagar más que eso.`);
-      const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', poner: movimientoAbono(d, { id: uid(), montoC, cuenta, fecha }) }]);
-      cerrar();
-      vibrar(20);
-      aviso(montoC === e.pendiente ? `🎉 ${d.persona} ya te pagó todo` : `Pago de ${fmt(montoC)} registrado`, { accion: 'Deshacer', alAccion: deshacer });
-    }
-    return h('div', { class: 'form' },
-      h('h2', { class: 'titulo-hoja' }, completo ? `${d.persona} te pagó todo` : `¿Cuánto te dio ${d.persona}?`),
-      campo('Monto', monto.nodo, `Falta por pagar: ${fmt(e.pendiente)}`),
-      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, '¿Dónde lo recibiste?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; })),
-      h('div', { class: 'fila-controles' }, chipFecha(fecha, x => { fecha = x; })),
-      d.origen === 'prestamo' && h('p', { class: 'tenue' }, 'Como fue un préstamo, este dinero regresa a tu cuenta pero no cuenta como ingreso.'),
-      h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: alGuardar }, 'Registrar pago')));
+  const ep = estadoPlazos(d, e);
+  hojaPago({
+    yo: esYoDebo(d), persona: d.persona, pendiente: e.pendiente, sugerido: completo ? e.pendiente : ep?.siguiente?.montoC ?? null, nota: notaPago(d),
+    alRegistrar: (montoC, cuenta, fecha) => [{ tienda: 'movimientos', poner: movimientoAbono(d, { id: uid(), montoC, cuenta, fecha }) }],
   });
 }
+
+// ---------- Cambio de moneda ----------
+
+function formCambio(m, cerrar, opciones = {}) {
+  const ed = !!m;
+  const viaje = viajeActual();
+  const divisaViaje = (viaje?.monedas || [])[0];
+  const de = { moneda: m?.moneda || '', bolsa: bolsaInicial(m?.bolsa ?? ajuste('ultimaBolsa', 'personal')), cuenta: m?.cuenta ?? 'banco' };
+  const a = { moneda: m?.monedaDestino ?? (divisaViaje || ajuste('ultimaDivisa', 'USD')), bolsa: m?.bolsaDestino ?? de.bolsa, cuenta: m?.cuentaDestino ?? 'efectivo' };
+  let fecha = m?.fecha ?? hoy();
+  let viajeId = ed ? m.viajeId ?? null : opciones.viajeId ?? viaje?.id ?? null;
+  const montoDe = campoDinero(m ? aTextoMonto(m.montoC) : '', { onInput: () => pintarInfo() }, de.moneda);
+  const montoA = campoDinero(m ? aTextoMonto(m.montoDestinoC) : '', { onInput: () => pintarInfo() }, a.moneda);
+  const nota = h('input', { type: 'text', value: m?.nota ?? '', placeholder: 'Opcional (ej. casa de cambio del aeropuerto)', maxlength: 120 });
+  const info = h('div', { class: 'resumen-venta' });
+  const disponible = h('small', { class: 'tenue' });
+  const cont = h('div', { class: 'form' });
+
+  // Valuación sin este mismo cambio (al editar), para no contarlo dos veces.
+  const val = () => (ed ? valuarSin(m.id) : valuacion());
+  const tengo = lado => {
+    if (esBase(lado.moneda)) return saldos(estado.movimientos.filter(x => x.id !== m?.id))[lado.bolsa]?.[lado.cuenta] ?? 0;
+    return listaTenencias(val()).filter(x => x.moneda === lado.moneda && x.bolsa === lado.bolsa && x.cuenta === lado.cuenta).reduce((t, x) => t + x.qty, 0);
+  };
+  function pintarInfo() {
+    const c1 = aCentavos(montoDe.input.value), c2 = aCentavos(montoA.input.value);
+    disponible.textContent = `Tienes ${fmt(tengo(de), { moneda: de.moneda })} en ${CUENTAS[de.cuenta].nombre}${tieneNegocio() ? ` · ${BOLSAS[de.bolsa].nombre}` : ''}`;
+    if (!(c1 > 0 && c2 > 0)) { llenar(info, h('small', { class: 'tenue' }, 'Escribe lo que diste y lo que te dieron; la app calcula tu tipo de cambio real.')); return; }
+    const filas = [];
+    if (esBase(de.moneda) && !esBase(a.moneda)) filas.push(fila('Tu tipo de cambio', textoTasa(a.moneda, c1 / c2), 'fuerte'));
+    else if (!esBase(de.moneda) && esBase(a.moneda)) {
+      filas.push(fila('Te pagaron', textoTasa(de.moneda, c2 / c1), 'fuerte'));
+      const t = tasaActual(val(), de.moneda);
+      if (t) {
+        const costo = Math.round(c1 * t), dif = c2 - costo;
+        filas.push(fila(`Te habían costado ${fmt(costo)}`, dif === 0 ? 'sin diferencia' : `${dif > 0 ? 'ganas' : 'pierdes'} ${fmt(Math.abs(dif))}`, dif >= 0 ? 'pos' : 'neg'));
+        filas.push(h('small', { class: 'tenue' }, 'La diferencia se anota sola como «Tipo de cambio» (gasto o ingreso).'));
+      }
+    } else if (!esBase(de.moneda) && !esBase(a.moneda)) filas.push(fila('Tu tipo de cambio', `1 ${de.moneda} = ${(c2 / c1).toFixed(4)} ${a.moneda}`, 'fuerte'));
+    llenar(info, filas);
+  }
+  const lado = (titulo, x, campoM, esDe) => h('div', { class: 'campo' },
+    h('span', { class: 'etiqueta' }, titulo),
+    h('div', { class: 'fila-controles' }, selectMoneda(x.moneda, v => { x.moneda = v; campoM.fijarMoneda(v); pintar(); }, monedasDisponibles(viaje?.monedas || []), 'select select-moneda'), campoM.nodo),
+    h('div', { class: 'fila-controles' }, selBolsa(x.bolsa, v => { x.bolsa = v; pintarInfo(); }), segmentos(OPC_CUENTA, x.cuenta, v => { x.cuenta = v; pintarInfo(); }, 'mini')),
+    esDe && disponible);
+  const fijar = (dm, am) => {
+    de.moneda = dm; a.moneda = am;
+    if (esBase(dm)) { de.cuenta = 'banco'; a.cuenta = 'efectivo'; } else { de.cuenta = 'efectivo'; a.cuenta = 'banco'; }
+    montoDe.fijarMoneda(dm); montoA.fijarMoneda(am);
+    if (!esBase(dm)) { const t = tengo(de); if (t > 0) montoDe.input.value = aTextoMonto(t); }
+    pintar();
+  };
+
+  function pintar() {
+    const v = viajeId ? estado.viajes.find(x => x.id === viajeId) : viaje;
+    const divisaTengo = listaTenencias(val())[0]?.moneda;
+    const divisa = !esBase(a.moneda) ? a.moneda : !esBase(de.moneda) ? de.moneda : divisaViaje || ajuste('ultimaDivisa', 'USD');
+    llenar(cont,
+      !ed && h('div', { class: 'rapidos envolver' },
+        h('button', { type: 'button', class: 'chip', onClick: () => fijar('', divisa) }, `💱 Compré ${divisa}`),
+        divisaTengo && h('button', { type: 'button', class: 'chip', onClick: () => fijar(divisaTengo, '') }, `↩️ Regresé mis ${divisaTengo} a ${monedaBase()}`)),
+      lado('Di', de, montoDe, true),
+      h('div', { class: 'flecha-mover' }, '↓'),
+      lado('Me dieron', a, montoA, false),
+      info,
+      h('div', { class: 'fila-controles' }, chipFecha(fecha, x => { fecha = x; }),
+        v && h('button', { type: 'button', class: `chip ${viajeId ? 'activo-chip' : ''}`, onClick: () => { viajeId = viajeId ? null : v.id; pintar(); } }, viajeId ? `${v.emoji || '✈️'} ${v.nombre}` : `${v.emoji || '✈️'} Fuera del viaje`)),
+      campo('Nota', nota),
+      h('p', { class: 'tenue' }, 'Cambiar dinero no es gasto ni ingreso: tus divisas valen lo que te costaron. Funciona sin internet.'),
+      h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: borrar }, 'Borrar'),
+        h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : 'Guardar cambio')));
+    pintarInfo();
+  }
+  async function alGuardar() {
+    const c1 = aCentavos(montoDe.input.value), c2 = aCentavos(montoA.input.value);
+    if (!(c1 > 0)) return aviso('Escribe cuánto diste.');
+    if (!(c2 > 0)) return aviso('Escribe cuánto te dieron.');
+    if ((de.moneda || monedaBase()) === (a.moneda || monedaBase())) return aviso('Elige monedas distintas. Para mover dinero de la misma moneda usa «Mover».');
+    const { viajeId: _v, ...previo } = m || {};
+    const mov = {
+      ...previo, id: m?.id ?? uid(), tipo: 'cambio', moneda: de.moneda, montoC: c1, cuenta: de.cuenta, bolsa: de.bolsa,
+      monedaDestino: a.moneda, montoDestinoC: c2, cuentaDestino: a.cuenta, bolsaDestino: a.bolsa, fecha, nota: nota.value.trim(), creado: m?.creado ?? Date.now(),
+      ...(viajeId ? { viajeId } : {}),
+    };
+    const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', poner: mov }]);
+    const divisa = !esBase(a.moneda) ? a.moneda : de.moneda;
+    if (divisa) fijarAjuste('ultimaDivisa', divisa);
+    cerrar();
+    aviso(ed ? 'Cambios guardados' : `Cambio guardado: ${fmt(c1, { moneda: de.moneda })} → ${fmt(c2, { moneda: a.moneda })}`, { accion: 'Deshacer', alAccion: deshacer });
+  }
+  async function borrar() {
+    const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', borrar: m.id }]);
+    cerrar();
+    aviso('Cambio borrado', { accion: 'Deshacer', alAccion: deshacer });
+  }
+  pintar();
+  return cont;
+}
+
+const valuarSin = id => valuarDivisas(estado.movimientos.filter(x => x.id !== id));
 
 // ---------- Mover dinero entre cuentas o bolsas ----------
 
@@ -559,7 +912,7 @@ function formMover(m, cerrar) {
 
   const pintarDisponible = () => {
     const s = saldos(estado.movimientos.filter(x => x.id !== m?.id));
-    disponible.textContent = `Hay ${fmt(s[de.bolsa][de.cuenta])} en ${BOLSAS[de.bolsa].nombre} · ${CUENTAS[de.cuenta].nombre}`;
+    disponible.textContent = `Hay ${fmt(s[de.bolsa][de.cuenta])} en ${tieneNegocio() ? `${BOLSAS[de.bolsa].nombre} · ` : ''}${CUENTAS[de.cuenta].nombre}`;
   };
   const fijar = (dc, db, ac, ab) => {
     Object.assign(de, { cuenta: dc, bolsa: db });
@@ -568,8 +921,10 @@ function formMover(m, cerrar) {
     pintarDisponible();
   };
   selDe.b = segmentos(OPC_BOLSA, de.bolsa, x => { de.bolsa = x; pintarDisponible(); }, 'mini');
+  selDe.b.hidden = !tieneNegocio();
   selDe.c = segmentos(OPC_CUENTA, de.cuenta, x => { de.cuenta = x; pintarDisponible(); }, 'mini');
   selA.b = segmentos(OPC_BOLSA, a.bolsa, x => { a.bolsa = x; }, 'mini');
+  selA.b.hidden = !tieneNegocio();
   selA.c = segmentos(OPC_CUENTA, a.cuenta, x => { a.cuenta = x; }, 'mini');
 
   async function alGuardar() {
@@ -595,8 +950,8 @@ function formMover(m, cerrar) {
     h('div', { class: 'rapidos envolver' },
       h('button', { type: 'button', class: 'chip', onClick: () => fijar('banco', de.bolsa, 'efectivo', de.bolsa) }, '🏧 Saqué del cajero'),
       h('button', { type: 'button', class: 'chip', onClick: () => fijar('efectivo', de.bolsa, 'banco', de.bolsa) }, '🏦 Deposité al banco'),
-      h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'negocio', de.cuenta, 'personal') }, '💼→🙂 Me pagué del negocio'),
-      h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'personal', de.cuenta, 'negocio') }, '🙂→💼 Le metí al negocio')),
+      tieneNegocio() && h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'negocio', de.cuenta, 'personal') }, '💼→🙂 Me pagué del negocio'),
+      tieneNegocio() && h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'personal', de.cuenta, 'negocio') }, '🙂→💼 Le metí al negocio')),
     campo('¿Cuánto?', monto.nodo, disponible),
     h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'Sale de'), h('div', { class: 'fila-controles' }, selDe.b, selDe.c)),
     h('div', { class: 'flecha-mover' }, '↓'),
@@ -630,7 +985,7 @@ export function abrirAjusteSaldo() {
     return h('div', { class: 'form' },
       barraHoja('Ajustar un saldo', cerrar),
       h('p', { class: 'tenue' }, 'Si lo que tienes en la mano o en el banco no coincide con la app, escribe la cantidad real y la app hace el ajuste. No cuenta como gasto ni ingreso.'),
-      h('div', { class: 'fila-controles' }, segmentos(OPC_BOLSA, bolsa, x => { bolsa = x; pintar(); }, 'mini'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; pintar(); }, 'mini')),
+      h('div', { class: 'fila-controles' }, selBolsa(bolsa, x => { bolsa = x; pintar(); }), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; pintar(); }, 'mini')),
       h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'La app dice que tienes'), actual),
       campo('¿Cuánto tienes de verdad?', real.nodo),
       h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: alGuardar }, 'Ajustar')));
@@ -640,12 +995,12 @@ export function abrirAjusteSaldo() {
 function abrirAjusteExistente(m) {
   abrirHoja(cerrar => h('div', { class: 'form' },
     barraHoja(m.tipo === 'ajuste' ? 'Ajuste de saldo' : 'Movimiento', cerrar),
-    h('p', { class: 'grande' }, fmt(m.tipo === 'prestamo' ? -m.montoC : m.montoC, { signo: true })),
-    h('p', { class: 'tenue' }, [m.nota, BOLSAS[m.bolsa]?.nombre, CUENTAS[m.cuenta]?.nombre, fechaAmigable(m.fecha)].filter(Boolean).join(' · ')),
+    h('p', { class: 'grande' }, fmt(['prestamo', 'pago-prestamo'].includes(m.tipo) ? -m.montoC : m.montoC, { signo: true, moneda: m.moneda })),
+    h('p', { class: 'tenue' }, [m.nota, tieneNegocio() && BOLSAS[m.bolsa]?.nombre, CUENTAS[m.cuenta]?.nombre, fechaAmigable(m.fecha)].filter(Boolean).join(' · ')),
     h('div', { class: 'acciones' }, h('button', {
       class: 'btn secundario peligro-texto',
       onClick: async () => { const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', borrar: m.id }]); cerrar(); aviso('Borrado', { accion: 'Deshacer', alAccion: deshacer }); },
     }, 'Borrar'))));
 }
 
-const FORMULARIOS = { gasto: formRapido('gasto'), ingreso: formRapido('ingreso'), venta: formVenta, deuda: formDeuda, mover: formMover };
+const FORMULARIOS = { gasto: formRapido('gasto'), ingreso: formRapido('ingreso'), venta: formVenta, deuda: formDeuda, mover: formMover, cambio: formCambio };

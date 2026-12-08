@@ -1,24 +1,29 @@
-// Pantallas principales: Inicio, Ventas, Me deben, Resumen, más Historial y Ajustes.
-import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, vacio, campo, cerrarTodasLasHojas } from './ui.js';
+// Pantallas principales: Inicio, Ventas, Deudas, Resumen, más Historial, Ajustes y Bienvenida.
+import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, vacio, campo, cerrarTodasLasHojas, interruptor } from './ui.js';
 import { estado, ajuste, fijarAjuste, categoria, avisarCambio, irA, guardar, cargar } from './estado.js';
 import { fmt, aCentavos, hoy, mesDe, nombreMes, sumarMeses, fechaAmigable, fechaCorta, diasEntre, uid } from './dinero.js';
 import {
   CUENTAS, BOLSAS, COLORES, saldos, saldoVista, deltaVista, tocaVista, enVista, resumenMes, serieMeses, resumenVentas,
-  limpioVenta, estadoDeuda, totalPorCobrar, categoriasIniciales, agruparPorPersona,
+  limpioVenta, estadoDeuda, totalPorCobrar, categoriasIniciales, agruparPorPersona, totalQueDebo, proximosPagos, deltaDivisa, CAT_TIPO_CAMBIO,
 } from './calc.js';
+import { valorBase } from './divisas.js';
+import { MONEDAS, infoMoneda, monedaBase, fijarMonedaBase, esBase } from './monedas.js';
+import { tieneNegocio, usaDeudas, usaViajes, vistaActual, viajeActual, valuacion, pestañasVisibles } from './modulos.js';
+import { tarjetaViaje, tarjetaDivisas } from './viajes.js';
 import { dona, barrasMeses, barraProgreso } from './graficas.js';
 import { abrirCaptura, abrirMovimiento, abrirPersona, abrirAjusteSaldo } from './formularios.js';
 import { crearRespaldo, leerRespaldo, crearExcel } from './archivos.js';
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '1.1.0';
+export const VERSION_APP = '2.0.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------
 
 function selectorVista() {
-  return segmentos([['todo', 'Todo'], ['personal', '🙂 Personal'], ['negocio', '💼 Negocio']], ajuste('vista', 'todo'),
+  if (!tieneNegocio()) return null;
+  return segmentos([['todo', 'Todo'], ['personal', '🙂 Personal'], ['negocio', '💼 Negocio']], vistaActual(),
     v => fijarAjuste('vista', v, { redibujar: true }), 'vista');
 }
 
@@ -35,39 +40,62 @@ function describir(m) {
   const cat = categoria(m.categoriaId);
   const sub = [];
   let icono = '•', color = GRIS, titulo = '';
+  const negocio = tieneNegocio();
   if (m.tipo === 'gasto' || m.tipo === 'ingreso') {
     icono = cat?.icono ?? '❔'; color = cat?.color ?? GRIS; titulo = cat?.nombre ?? 'Sin categoría';
     if (m.nota) sub.push(m.nota);
+    if (m.original) sub.push(`💳 ${fmt(m.original.montoC, { moneda: m.original.moneda })}${m.estimado ? ' (estimado)' : ''}`);
+    if (m.divididoCon?.length) sub.push(`➗ tu parte`);
   } else if (m.tipo === 'transferencia') {
     icono = '🔁';
     titulo = m.bolsa === m.bolsaDestino
       ? `${CUENTAS[m.cuenta].nombre} → ${CUENTAS[m.cuentaDestino].nombre}`
       : `${BOLSAS[m.bolsa].nombre} → ${BOLSAS[m.bolsaDestino].nombre}`;
     if (m.nota) sub.push(m.nota);
-  } else if (m.tipo === 'prestamo' || m.tipo === 'reembolso') {
-    icono = '🤝'; titulo = m.nota || (m.tipo === 'prestamo' ? 'Préstamo' : 'Te devolvieron');
+  } else if (m.tipo === 'cambio') {
+    icono = '💱'; color = '#17A2B8';
+    titulo = `${fmt(m.montoC, { moneda: m.moneda })} → ${fmt(m.montoDestinoC, { moneda: m.monedaDestino })}`;
+    if (m.nota) sub.push(m.nota);
+  } else if (['prestamo', 'reembolso', 'prestamo-recibido', 'pago-prestamo'].includes(m.tipo)) {
+    icono = '🤝';
+    titulo = m.nota || { prestamo: 'Préstamo', reembolso: 'Te devolvieron', 'prestamo-recibido': 'Te prestaron', 'pago-prestamo': 'Pagaste un préstamo' }[m.tipo];
   } else if (m.tipo === 'ajuste') {
     icono = '⚖️'; titulo = m.nota || 'Ajuste de saldo';
   }
-  if (m.tipo !== 'transferencia' || m.bolsa === m.bolsaDestino) sub.push(BOLSAS[m.bolsa]?.nombre);
-  if (m.tipo !== 'transferencia') sub.push(CUENTAS[m.cuenta]?.nombre);
+  if (negocio && (m.tipo !== 'transferencia' || m.bolsa === m.bolsaDestino)) sub.push(BOLSAS[m.bolsa]?.nombre);
+  if (m.tipo !== 'transferencia' && m.tipo !== 'cambio') sub.push(CUENTAS[m.cuenta]?.nombre);
+  if (m.viajeId) sub.push(estado.viajes.find(v => v.id === m.viajeId)?.emoji || '✈️');
   return { icono, color, titulo, sub: sub.filter(Boolean).join(' · ') + (m.fotoId ? ' · 📎' : '') };
 }
 
-function filaMovimiento(m, vista) {
+function filaMovimiento(m, vista, val) {
   const info = describir(m);
-  const d = deltaVista(m, vista);
   const clase = m.tipo === 'gasto' ? 'neg' : m.tipo === 'ingreso' ? 'pos' : 'neutro';
-  const monto = m.tipo === 'gasto' ? '−' + fmt(m.montoC) : m.tipo === 'ingreso' ? '+' + fmt(m.montoC) : d === 0 ? fmt(Math.abs(m.montoC)) : fmt(d, { signo: true });
+  let monto, equiv = null;
+  if (!esBase(m.moneda) && m.tipo !== 'cambio') {
+    const dd = deltaDivisa(m, vista);
+    const signo = m.tipo === 'gasto' ? '−' : m.tipo === 'ingreso' ? '+' : dd && dd.delta < 0 ? '−' : '';
+    monto = signo + fmt(m.montoC, { moneda: m.moneda });
+    const vb = valorBase(m, val);
+    if (vb) equiv = `≈ ${fmt(vb)}`;
+  } else if (m.tipo === 'cambio') {
+    monto = fmt(m.montoDestinoC, { moneda: m.monedaDestino });
+    const dif = val?.diferencias.get(m.id);
+    if (dif) equiv = `${dif > 0 ? 'ganaste' : 'perdiste'} ${fmt(Math.abs(dif))}`;
+  } else {
+    const d = deltaVista(m, vista);
+    monto = m.tipo === 'gasto' ? '−' + fmt(m.montoC) : m.tipo === 'ingreso' ? '+' + fmt(m.montoC) : d === 0 ? fmt(Math.abs(m.montoC)) : fmt(d, { signo: true });
+  }
   return h('button', { class: 'fila-mov', onClick: () => abrirMovimiento(m) },
     h('span', { class: 'icono-cat', style: { background: info.color + '22' } }, info.icono),
     h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, info.titulo), h('span', { class: 'fila-sub' }, info.sub)),
-    h('span', { class: `fila-monto ${clase}` }, monto));
+    h('span', { class: `fila-monto ${clase}` }, monto, equiv && h('small', { class: 'tenue equiv' }, equiv)));
 }
 
 const ordenRecientes = (a, b) => (a.fecha === b.fecha ? (b.creado || 0) - (a.creado || 0) : a.fecha < b.fecha ? 1 : -1);
 
-function listaMovimientos(movs, vista) {
+export function listaMovimientos(movs, vista) {
+  const val = valuacion();
   const grupos = new Map();
   for (const m of movs) {
     if (!grupos.has(m.fecha)) grupos.set(m.fecha, []);
@@ -75,7 +103,7 @@ function listaMovimientos(movs, vista) {
   }
   return h('div', { class: 'lista' }, [...grupos].map(([fecha, lista]) => [
     h('h3', { class: 'dia' }, fechaAmigable(fecha)),
-    h('div', { class: 'grupo' }, lista.map(m => filaMovimiento(m, vista))),
+    h('div', { class: 'grupo' }, lista.map(m => filaMovimiento(m, vista, val))),
   ]));
 }
 
@@ -117,13 +145,37 @@ function saludo() {
 
 // ---------- Inicio ----------
 
+const NOMBRE_SECCION = { ventas: ['🏷️', 'Ventas'], deudas: ['🤝', 'Deudas'], viajes: ['✈️', 'Viajes'] };
+
+/** Pagos de «Yo debo» que vencen pronto. */
+function avisoPagos(vista) {
+  if (!usaDeudas()) return null;
+  const prox = proximosPagos(estado.deudas, estado.movimientos, hoy(), 7, vista);
+  if (!prox.length) return null;
+  return h('section', { class: 'tarjeta proximos' },
+    h('h2', null, prox.some(p => p.vencido) ? '⏰ Pagos atrasados o por vencer' : '🗓️ Pagos de esta semana'),
+    h('div', { class: 'lista' }, prox.slice(0, 4).map(p => h('button', { class: 'fila-mov', onClick: () => { estado.dirDeudas = 'yo-debo'; abrirPersona(clavePersonaDe(p.d), 'yo-debo'); } },
+      h('span', { class: 'icono-cat', style: { background: p.vencido ? '#cf4f3322' : '#F3A71222' } }, p.vencido ? '⚠️' : '🗓️'),
+      h('span', { class: 'fila-texto' },
+        h('span', { class: 'fila-titulo' }, `${p.d.persona}${p.d.concepto ? ` · ${p.d.concepto}` : ''}`),
+        h('span', { class: `fila-sub ${p.vencido ? 'neg' : ''}` }, [p.numero ? `Pago ${p.numero} de ${p.de}` : null, `${p.vencido ? 'venció' : 'vence'} ${fechaAmigable(p.fecha).toLowerCase()}`].filter(Boolean).join(' · '))),
+      h('span', { class: 'fila-monto neg' }, fmt(p.montoC))))));
+}
+const clavePersonaDe = d => String(d.persona ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('es-MX');
+
 export function pantallaInicio() {
-  const vista = ajuste('vista', 'todo');
+  const vista = vistaActual();
   const s = saldoVista(saldos(estado.movimientos), vista);
   const mes = mesDe(hoy());
-  const r = resumenMes(estado.movimientos, mes, vista);
-  const porCobrar = totalPorCobrar(estado.deudas, estado.movimientos, vista);
+  const r = resumenMes(estado.movimientos, mes, vista, valuacion());
+  const deudas = usaDeudas();
+  const porCobrar = deudas ? totalPorCobrar(estado.deudas, estado.movimientos, vista) : 0;
+  const debo = deudas ? totalQueDebo(estado.deudas, estado.movimientos, vista) : 0;
   const recientes = estado.movimientos.filter(m => tocaVista(m, vista)).sort(ordenRecientes).slice(0, 20);
+  const viaje = viajeActual();
+  const tabs = pestañasVisibles();
+  const atajos = Object.keys(NOMBRE_SECCION).filter(t => ({ ventas: tieneNegocio(), deudas, viajes: usaViajes() })[t] && !tabs.includes(t));
+  const irDeudas = dir => { estado.dirDeudas = dir; irA('deudas'); };
   return h('div', { class: 'pantalla inicio' },
     h('header', { class: 'encabezado' },
       h('div', null, h('p', { class: 'saludo' }, saludo()), h('h1', null, 'Mi dinero')),
@@ -136,10 +188,16 @@ export function pantallaInicio() {
       h('div', { class: 'saldo-cuentas' },
         h('div', null, h('span', null, '💵 Efectivo'), h('strong', null, fmt(s.efectivo))),
         h('div', null, h('span', null, '🏦 Banco'), h('strong', null, fmt(s.banco))))),
+    avisoPagos(vista),
+    viaje && tarjetaViaje(viaje),
     h('section', { class: 'datos' },
       tarjetaDato(`Entró en ${nombreMes(mes, { conAño: false })}`, fmt(r.ingresos), 'pos', () => irA('resumen')),
-      tarjetaDato(`Salió en ${nombreMes(mes, { conAño: false })}`, fmt(r.gastos), 'neg', () => irA('resumen')),
-      porCobrar > 0 && tarjetaDato('Te deben', fmt(porCobrar), 'azul', () => irA('deudas'))),
+      tarjetaDato(`Salió en ${nombreMes(mes, { conAño: false })}`, fmt(r.gastos), 'neg', () => irA('resumen'))),
+    (porCobrar > 0 || debo > 0) && h('section', { class: 'datos' },
+      porCobrar > 0 && tarjetaDato('Te deben', fmt(porCobrar), 'azul', () => irDeudas('me-deben')),
+      debo > 0 && tarjetaDato('Debes', fmt(debo), 'neg', () => irDeudas('yo-debo'))),
+    usaViajes() && !viaje && tarjetaDivisas(),
+    atajos.length > 0 && h('div', { class: 'rapidos envolver atajos' }, atajos.map(t => h('button', { class: 'chip', onClick: () => irA(t) }, `${NOMBRE_SECCION[t][0]} ${NOMBRE_SECCION[t][1]}`))),
     h('section', null,
       h('div', { class: 'titulo-seccion' }, h('h2', null, 'Últimos movimientos'),
         estado.movimientos.length > 0 && h('button', { class: 'btn-texto', onClick: abrirHistorial }, 'Ver todo')),
@@ -150,7 +208,7 @@ export function pantallaInicio() {
 // ---------- Ventas ----------
 
 export function pantallaVentas() {
-  const ym = estado.mes, vista = ajuste('vista', 'todo');
+  const ym = estado.mes, vista = vistaActual();
   const rv = resumenVentas(estado.ventas, ym, vista);
   const lista = estado.ventas.filter(v => v.fecha.startsWith(ym) && enVista(v.bolsa, vista)).sort((a, b) => (a.fecha === b.fecha ? b.creado - a.creado : a.fecha < b.fecha ? 1 : -1));
   const porCobrar = totalPorCobrar(estado.deudas.filter(d => d.origen === 'venta'), estado.movimientos, vista);
@@ -164,7 +222,7 @@ export function pantallaVentas() {
         tarjetaDato('Limpio', fmt(rv.limpioC, { corto: true }), 'pos fuerte')),
       rv.totalC > 0 && h('div', { class: 'margen' }, barraProgreso(rv.margen, 'var(--verde)'),
         h('small', null, `De cada $100 que cobraste te quedaron $${Math.round(rv.margen * 100)} · ${rv.n} venta${rv.n === 1 ? '' : 's'}`)),
-      porCobrar > 0 && h('button', { class: 'pendiente-nota', onClick: () => irA('deudas') }, `Te deben ${fmt(porCobrar)} de ventas →`)),
+      porCobrar > 0 && h('button', { class: 'pendiente-nota', onClick: () => { estado.dirDeudas = 'me-deben'; irA('deudas'); } }, `Te deben ${fmt(porCobrar)} de ventas →`)),
     lista.length
       ? h('div', { class: 'lista grupo' }, lista.map(filaVenta))
       : vacio('🏷️', `Sin ventas en ${nombreMes(ym, { conAño: false })}`, 'Registra lo que cobras y lo que te cuesta cada trabajo para saber cuánto te queda limpio.',
@@ -192,48 +250,58 @@ function hace(fecha) {
 }
 
 export function pantallaDeudas() {
-  const vista = ajuste('vista', 'todo');
-  const grupos = agruparPorPersona(estado.deudas.filter(d => enVista(d.bolsa, vista)), estado.movimientos);
+  const vista = vistaActual();
+  const dir = estado.dirDeudas === 'yo-debo' ? 'yo-debo' : 'me-deben';
+  const yo = dir === 'yo-debo';
+  const grupos = agruparPorPersona(estado.deudas.filter(d => (d.direccion ?? 'me-deben') === dir && enVista(d.bolsa, vista)), estado.movimientos);
   const conDeuda = grupos.filter(g => g.pendiente > 0).sort((a, b) => b.pendiente - a.pendiente);
   const alCorriente = grupos.filter(g => g.pendiente === 0).sort((a, b) => (a.items.at(-1).d.fecha < b.items.at(-1).d.fecha ? 1 : -1));
   const total = conDeuda.reduce((t, g) => t + g.pendiente, 0);
+  const prox = yo ? proximosPagos(estado.deudas, estado.movimientos, hoy(), 7, vista) : [];
   const fila = g => {
     const pagado = g.pendiente === 0;
     const n = g.pendientes.length;
+    const urgente = prox.find(p => clavePersonaDe(p.d) === g.clave);
     const sub = pagado
       ? `${g.items.length} cosa${g.items.length === 1 ? '' : 's'} · todo pagado`
-      : n === 1 ? `${g.pendientes[0].d.concepto || 'Sin concepto'} · ${hace(g.desde)}` : `${n} cosas · ${hace(g.desde)}`;
-    return h('button', { class: `fila-mov ${pagado ? 'pagada' : ''}`, onClick: () => abrirPersona(g.clave) },
-      h('span', { class: `icono-cat avatar ${pagado ? 'pagado' : ''}` }, pagado ? '✅' : (g.persona[0] || '?').toLocaleUpperCase('es-MX')),
+      : urgente ? `${urgente.vencido ? '⚠️ venció' : '🗓️ vence'} ${fechaAmigable(urgente.fecha).toLowerCase()} · ${fmt(urgente.montoC)}`
+        : n === 1 ? `${g.pendientes[0].d.concepto || 'Sin concepto'} · ${hace(g.desde)}` : `${n} cosas · ${hace(g.desde)}`;
+    return h('button', { class: `fila-mov ${pagado ? 'pagada' : ''}`, onClick: () => abrirPersona(g.clave, dir) },
+      h('span', { class: `icono-cat avatar ${pagado ? 'pagado' : ''} ${yo ? 'rojo' : ''}` }, pagado ? '✅' : (g.persona[0] || '?').toLocaleUpperCase('es-MX')),
       h('span', { class: 'fila-texto' },
         h('span', { class: 'fila-titulo' }, g.persona),
-        h('span', { class: 'fila-sub' }, sub),
+        h('span', { class: `fila-sub ${urgente?.vencido ? 'neg' : ''}` }, sub),
         !pagado && g.abonado > 0 && barraProgreso(g.abonado / g.total, 'var(--verde)')),
-      h('span', { class: `fila-monto ${pagado ? 'tenue' : 'azul'}` }, fmt(pagado ? g.total : g.pendiente)),
+      h('span', { class: `fila-monto ${pagado ? 'tenue' : yo ? 'neg' : 'azul'}` }, fmt(pagado ? g.total : g.pendiente)),
       h('span', { class: 'chevron' }, '›'));
   };
   return h('div', { class: 'pantalla' },
-    h('header', { class: 'encabezado' }, h('h1', null, 'Me deben'), h('button', { class: 'btn chico primario', onClick: () => abrirCaptura('deuda') }, '＋ Anotar')),
+    h('header', { class: 'encabezado' }, h('h1', null, 'Deudas'), h('button', { class: 'btn chico primario', onClick: () => abrirCaptura('deuda', null, { direccion: dir }) }, '＋ Anotar')),
+    segmentos([['me-deben', '🙋 Me deben'], ['yo-debo', '🫵 Yo debo']], dir, x => { estado.dirDeudas = x; avisarCambio(); }, 'deudas-dir'),
     selectorVista(),
-    h('section', { class: 'tarjeta saldo azul' },
-      h('p', { class: 'etq' }, 'Te deben en total'),
+    h('section', { class: `tarjeta saldo ${yo ? 'rojo' : 'azul'}` },
+      h('p', { class: 'etq' }, yo ? 'Debes en total' : 'Te deben en total'),
       h('p', { class: 'saldo-total' }, fmt(total)),
-      h('p', { class: 'etq' }, total ? `${conDeuda.length} persona${conDeuda.length === 1 ? '' : 's'} · toca una para ver qué te debe o anotarle algo más` : 'Nadie te debe nada 🙌')),
+      h('p', { class: 'etq' }, total
+        ? `${conDeuda.length} persona${conDeuda.length === 1 ? '' : 's'} · toca una para ver ${yo ? 'qué le debes o registrar un pago' : 'qué te debe o anotarle algo más'}`
+        : yo ? 'No le debes nada a nadie 🙌' : 'Nadie te debe nada 🙌')),
     conDeuda.length ? h('div', { class: 'lista grupo' }, conDeuda.map(fila))
-      : vacio('🤝', 'Todo cobrado', 'Cuando prestes dinero o alguien te quede a deber, anótalo aquí.'),
-    alCorriente.length > 0 && h('details', { class: 'pagadas' }, h('summary', null, `Ya me pagaron (${alCorriente.length})`), h('div', { class: 'lista grupo' }, alCorriente.slice(0, 50).map(fila))));
+      : yo ? vacio('🫶', 'Sin deudas', 'Si alguien te presta, compras fiado o pagas algo a plazos, anótalo aquí y la app te recuerda los pagos.')
+        : vacio('🤝', 'Todo cobrado', 'Cuando prestes dinero, dividas un gasto o alguien te quede a deber, anótalo aquí.'),
+    alCorriente.length > 0 && h('details', { class: 'pagadas' }, h('summary', null, `${yo ? 'Ya pagué' : 'Ya me pagaron'} (${alCorriente.length})`), h('div', { class: 'lista grupo' }, alCorriente.slice(0, 50).map(fila))));
 }
 
 // ---------- Resumen ----------
 
 export function pantallaResumen() {
-  const ym = estado.mes, vista = ajuste('vista', 'todo');
-  const r = resumenMes(estado.movimientos, ym, vista);
-  const ant = resumenMes(estado.movimientos, sumarMeses(ym, -1), vista);
+  const ym = estado.mes, vista = vistaActual();
+  const val = valuacion();
+  const r = resumenMes(estado.movimientos, ym, vista, val);
+  const ant = resumenMes(estado.movimientos, sumarMeses(ym, -1), vista, val);
   const partes = r.categorias.map(x => ({ ...x, cat: categoria(x.id) }));
   // El mes elegido se ve con contexto: hasta 2 meses después, sin pasar del mes actual.
   const fin = sumarMeses(ym, 2) > mesDe(hoy()) ? mesDe(hoy()) : sumarMeses(ym, 2);
-  const serie = serieMeses(estado.movimientos, fin, 6, vista);
+  const serie = serieMeses(estado.movimientos, fin, 6, vista, val);
 
   let comparacion = null;
   if (ant.gastos > 0 && r.gastos > 0) {
@@ -242,8 +310,8 @@ export function pantallaResumen() {
       : `Gastaste ${Math.abs(cambio)}% ${cambio > 0 ? 'más' : 'menos'} que en ${nombreMes(sumarMeses(ym, -1), { conAño: false })}.`;
   }
 
-  const negocio = (vista === 'todo' || vista === 'negocio') && (() => {
-    const rn = resumenMes(estado.movimientos, ym, 'negocio');
+  const negocio = tieneNegocio() && (vista === 'todo' || vista === 'negocio') && (() => {
+    const rn = resumenMes(estado.movimientos, ym, 'negocio', val);
     const rv = resumenVentas(estado.ventas, ym, 'negocio');
     if (!rn.ingresos && !rn.gastos && !rv.n) return null;
     return h('section', { class: 'tarjeta' },
@@ -286,10 +354,14 @@ export function pantallaResumen() {
 
 function abrirCategoriaMes(id, ym, vista) {
   const cat = categoria(id);
-  const movs = estado.movimientos.filter(m => m.categoriaId === id && m.tipo === 'gasto' && m.fecha.startsWith(ym) && enVista(m.bolsa, vista)).sort(ordenRecientes);
+  const val = valuacion();
+  const movs = estado.movimientos.filter(m => m.fecha.startsWith(ym) && enVista(m.bolsa, vista)
+    && ((m.categoriaId === id && m.tipo === 'gasto') || (id === CAT_TIPO_CAMBIO && m.tipo === 'cambio' && val.diferencias.get(m.id) < 0))).sort(ordenRecientes);
+  const total = movs.reduce((t, m) => t + (m.tipo === 'cambio' ? -val.diferencias.get(m.id) : valorBase(m, val)), 0);
   abrirHoja(cerrar => h('div', null,
     barraHoja(`${cat?.icono ?? ''} ${cat?.nombre ?? 'Sin categoría'}`, cerrar),
-    h('p', { class: 'tenue centro' }, `${nombreMes(ym)} · ${movs.length} gasto${movs.length === 1 ? '' : 's'} · ${fmt(movs.reduce((t, m) => t + m.montoC, 0))}`),
+    h('p', { class: 'tenue centro' }, `${nombreMes(ym)} · ${movs.length} movimiento${movs.length === 1 ? '' : 's'} · ${fmt(total)}`),
+    id === CAT_TIPO_CAMBIO && h('p', { class: 'tenue centro' }, 'Lo que perdiste al regresar divisas a un precio menor del que te costaron.'),
     listaMovimientos(movs, vista)), { completa: true });
 }
 
@@ -299,7 +371,7 @@ function abrirHistorial() {
   let ym = mesDe(hoy());
   let filtro = '';
   abrirHoja(cerrar => {
-    const vista = ajuste('vista', 'todo');
+    const vista = vistaActual();
     const lista = h('div');
     const titulo = h('span');
     const buscar = h('input', { type: 'search', placeholder: 'Buscar por nota o categoría', onInput: e => { filtro = e.target.value.trim().toLowerCase(); pintar(); } });
@@ -366,7 +438,7 @@ export async function hacerRespaldo() {
   try {
     const fotos = await todos('fotos');
     const ajustes = [...estado.ajustes].map(([clave, valor]) => ({ clave, valor }));
-    const zip = crearRespaldo({ categorias: estado.categorias, movimientos: estado.movimientos, ventas: estado.ventas, deudas: estado.deudas, ajustes }, fotos);
+    const zip = crearRespaldo({ categorias: estado.categorias, movimientos: estado.movimientos, ventas: estado.ventas, deudas: estado.deudas, viajes: estado.viajes, ajustes }, fotos);
     ofrecerArchivo(new Blob([zip], { type: 'application/zip' }), `respaldo-mi-dinero-${hoy()}.zip`, 'Tu respaldo está listo',
       esIOS() ? 'Toca «Guardar archivo», elige «Guardar en Archivos» y ponlo en iCloud Drive. Así recuperas todo si cambias o pierdes el teléfono.'
         : 'Guárdalo en tu nube o mándatelo por correo. Así recuperas todo si cambias o pierdes el teléfono.',
@@ -406,7 +478,7 @@ function restaurarRespaldo() {
 function exportarExcel() {
   const bytes = crearExcel(estado);
   ofrecerArchivo(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `mi-dinero-${hoy()}.xlsx`,
-    'Tu Excel está listo', 'Trae hojas de movimientos, ventas, costos, me deben, resumen por mes y gastos por categoría. Las fotos no van en el Excel; para eso está el respaldo.');
+    'Tu Excel está listo', 'Trae tus movimientos, deudas, resumen por mes y gastos por categoría (y ventas o viajes si los usas). Las fotos no van en el Excel; para eso está el respaldo.');
 }
 
 // ---------- Ajustes ----------
@@ -434,7 +506,14 @@ export function abrirAjustes() {
         h('h3', { class: 'titulo-chico' }, 'Tu dinero'),
         h('div', { class: 'grupo' },
           opcion('⚖️', 'Ajustar un saldo', 'Si la app no cuadra con lo que tienes', abrirAjusteSaldo),
-          opcion('🏷️', 'Categorías', 'Cambia nombres, íconos y colores', abrirCategorias)),
+          opcion('🏷️', 'Categorías', 'Cambia nombres, íconos y colores', abrirCategorias),
+          opcion(infoMoneda(monedaBase()).bandera, 'Moneda principal', `${monedaBase()} · ${infoMoneda(monedaBase()).nombre}`, () => elegirMonedaBase(pintar))),
+        h('h3', { class: 'titulo-chico' }, 'Secciones'),
+        h('div', { class: 'grupo interruptores' },
+          interruptor('💼 Negocio y ventas', tieneNegocio(), v => cambiarSeccion('modNegocio', v, pintar), 'Separa dinero personal y del negocio; registra ventas con sus costos'),
+          interruptor('🤝 Deudas', usaDeudas(), v => cambiarSeccion('modDeudas', v, pintar), 'Me deben y Yo debo, con pagos a plazos'),
+          interruptor('✈️ Viajes y monedas', usaViajes(), v => cambiarSeccion('modViajes', v, pintar), 'Gastos en otras monedas, cambios de dinero y dividir gastos')),
+        h('small', { class: 'tenue bloque' }, 'Apagar una sección solo la oculta: tus datos no se borran.'),
         h('h3', { class: 'titulo-chico' }, 'Seguridad'),
         h('div', { class: 'grupo' },
           ajuste('pinHash', null)
@@ -460,15 +539,45 @@ export function abrirAjustes() {
   }, { completa: true });
 }
 
+async function cambiarSeccion(clave, valor, repintar) {
+  await fijarAjuste(clave, valor, { redibujar: true });
+  repintar();
+}
+
+function elegirMonedaBase(repintar) {
+  const hayDatos = estado.movimientos.length > 0;
+  abrirHoja(cerrar => h('div', null,
+    barraHoja('Moneda principal', cerrar),
+    h('p', { class: 'tenue' }, hayDatos
+      ? 'Cambiarla solo cambia el símbolo: tus montos NO se convierten. Úsalo si te equivocaste al empezar; para un viaje, mejor prende «Viajes y monedas».'
+      : 'Es la moneda en la que ves tus saldos y resúmenes.'),
+    h('div', { class: 'grupo' }, MONEDAS.map(([c, nombre, bandera]) => h('button', {
+      class: `opcion ${c === monedaBase() ? 'sel' : ''}`,
+      onClick: async () => {
+        if (c === monedaBase()) return cerrar();
+        if (hayDatos && !await confirmar(`¿Cambiar a ${c}?`, 'Tus montos no se convierten; solo cambia el símbolo.', { si: `Usar ${c}` })) return;
+        await fijarAjuste('moneda', c);
+        fijarMonedaBase(c);
+        estado.rev++;
+        cerrar();
+        avisarCambio();
+        repintar();
+        aviso(`Moneda principal: ${c}`);
+      },
+    }, h('span', { class: 'opcion-icono' }, bandera), h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, c), h('span', { class: 'fila-sub' }, nombre)),
+    c === monedaBase() && h('span', { class: 'chevron' }, '✓'))))), { completa: true });
+}
+
 async function pedirPersistencia() {
   const ok = await navigator.storage?.persist?.();
   aviso(ok ? 'Listo: el teléfono protegerá tus datos ✅' : 'El teléfono no lo aceptó todavía. Instalar la app y usarla seguido ayuda; haz respaldos.');
 }
 
 async function borrarTodo() {
-  if (!await confirmar('¿Borrar TODO?', 'Se borran movimientos, ventas, «me deben» y fotos. No se puede deshacer.', { si: 'Sí, borrar todo', peligro: true })) return;
+  if (!await confirmar('¿Borrar TODO?', 'Se borran movimientos, ventas, deudas, viajes y fotos. No se puede deshacer.', { si: 'Sí, borrar todo', peligro: true })) return;
   if (!await confirmar('¿Segurísimo?', '¿Ya hiciste un respaldo? Esta es la última pregunta.', { si: 'Borrar todo', peligro: true })) return;
-  await vaciarYCargar({ categorias: categoriasIniciales(), ajustes: [{ clave: 'bienvenidaVista', valor: true }] });
+  const conservar = ['moneda', 'modNegocio', 'modDeudas', 'modViajes', 'pinHash', 'pinSal'].filter(k => estado.ajustes.has(k)).map(k => ({ clave: k, valor: estado.ajustes.get(k) }));
+  await vaciarYCargar({ categorias: categoriasIniciales(), ajustes: [{ clave: 'bienvenidaVista', valor: true }, { clave: 'categoriasV2', valor: true }, ...conservar] });
   await cargar();
   cerrarTodasLasHojas();
   avisarCambio();
@@ -537,39 +646,64 @@ function editarCategoria(c, tipo, alTerminar) {
 // ---------- Bienvenida ----------
 
 export function abrirBienvenida() {
+  let moneda = 'MXN', negocio = false, deudas = true, viajes = false;
   abrirHoja(cerrar => {
+    const cont = h('div', { class: 'bienvenida' });
     const campos = {};
-    const bloque = (bolsa) => h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, `${BOLSAS[bolsa].icono} ${BOLSAS[bolsa].nombre}`),
-      h('div', { class: 'fila-controles' }, ...['efectivo', 'banco'].map(cuenta => {
-        const input = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0', autocomplete: 'off' });
-        campos[`${bolsa}-${cuenta}`] = input;
-        return h('label', { class: 'campo mini' }, h('small', null, `${CUENTAS[cuenta].icono} ${CUENTAS[cuenta].nombre}`), h('div', { class: 'campo-dinero' }, h('span', null, '$'), input));
-      })));
+    const selMoneda = h('select', { class: 'select', onChange: e => { moneda = e.target.value; pintar(); } },
+      MONEDAS.map(([c, nombre, bandera]) => h('option', { value: c, selected: c === moneda }, `${bandera} ${c} · ${nombre}`)));
+    const entrada = clave => {
+      campos[clave] ??= h('input', { type: 'text', inputmode: 'decimal', placeholder: '0', autocomplete: 'off' });
+      return campos[clave];
+    };
+    const bloque = bolsa => h('div', { class: 'campo' }, negocio && h('span', { class: 'etiqueta' }, `${BOLSAS[bolsa].icono} ${BOLSAS[bolsa].nombre}`),
+      h('div', { class: 'fila-controles' }, ...['efectivo', 'banco'].map(cuenta => h('label', { class: 'campo mini' },
+        h('small', null, `${CUENTAS[cuenta].icono} ${CUENTAS[cuenta].nombre}`),
+        h('div', { class: 'campo-dinero' }, h('span', null, infoSimbolo(moneda)), entrada(`${bolsa}-${cuenta}`))))));
     async function empezar() {
       const ops = [];
       for (const [clave, input] of Object.entries(campos)) {
-        if (!input.value.trim()) continue;
+        if (!input.value.trim() || (!negocio && clave.startsWith('negocio'))) continue;
         const c = aCentavos(input.value);
         if (Number.isNaN(c)) return aviso('Revisa las cantidades: solo números.');
         const [bolsa, cuenta] = clave.split('-');
         if (c !== 0) ops.push({ tienda: 'movimientos', poner: { id: uid(), tipo: 'ajuste', montoC: c, fecha: hoy(), bolsa, cuenta, nota: 'Saldo inicial', creado: Date.now() } });
       }
-      ops.push({ tienda: 'ajustes', poner: { clave: 'bienvenidaVista', valor: true } });
+      for (const [clave, valor] of [['moneda', moneda], ['modNegocio', negocio], ['modDeudas', deudas], ['modViajes', viajes], ['bienvenidaVista', true]]) {
+        ops.push({ tienda: 'ajustes', poner: { clave, valor } });
+      }
+      fijarMonedaBase(moneda);
       await guardar(ops);
       cerrar();
       aviso('¡Listo! Ya puedes registrar tus movimientos 🎉');
     }
-    return h('div', { class: 'bienvenida' },
+    const pintar = () => llenar(cont,
       h('div', { class: 'bienvenida-logo' }, '💰'),
       h('h1', null, 'Mi Dinero'),
       h('ul', { class: 'puntos' },
         h('li', null, '🔒 ', h('span', null, 'Tus datos se guardan solo en este teléfono. Funciona sin internet.')),
         h('li', null, '📲 ', h('span', null, esIOS() ? 'Instálala: en Safari toca Compartir ⬆️ → «Agregar a inicio». Si no, Safari podría borrar tus datos.' : 'Instálala desde el menú del navegador.')),
         h('li', null, '💾 ', h('span', null, 'Haz un respaldo cada semana (Ajustes → Hacer respaldo).'))),
+      h('h2', null, 'Arma tu app'),
+      campo('¿En qué moneda manejas tu dinero?', selMoneda),
+      h('div', { class: 'grupo interruptores' },
+        interruptor('💼 Tengo un negocio o vendo cosas', negocio, v => { negocio = v; pintar(); }, 'Separa tu dinero personal del negocio y registra ventas con lo que te cuestan'),
+        interruptor('🤝 Deudas', deudas, v => { deudas = v; }, 'Lo que te deben y lo que debes, con pagos a plazos'),
+        interruptor('✈️ Viajes y otras monedas', viajes, v => { viajes = v; }, 'Gastos en otras monedas, cambios de dinero y dividir gastos con amigos')),
+      h('small', { class: 'tenue bloque' }, 'Todo esto se cambia después en Ajustes.'),
       h('h2', null, '¿Cuánto tienes hoy?'),
       h('p', { class: 'tenue' }, 'Opcional. Así los saldos empiezan bien. Puedes ajustarlos después.'),
       bloque('personal'),
-      bloque('negocio'),
+      negocio && bloque('negocio'),
       h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: empezar }, 'Empezar')));
+    pintar();
+    return cont;
   }, { completa: true });
+}
+
+/** Símbolo de una moneda aunque todavía no sea la principal (en la bienvenida). */
+function infoSimbolo(codigo) {
+  try {
+    return new Intl.NumberFormat('es-MX', { style: 'currency', currency: codigo, currencyDisplay: 'narrowSymbol' }).formatToParts(0).find(p => p.type === 'currency')?.value ?? codigo;
+  } catch { return codigo; }
 }

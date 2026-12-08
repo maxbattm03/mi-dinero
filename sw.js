@@ -1,6 +1,6 @@
 // Modo sin internet: guarda todos los archivos de la app la primera vez y los sirve desde el teléfono.
 // Al cambiar cualquier archivo de la app, sube VERSION para que el teléfono descargue la nueva versión.
-const VERSION = 'mi-dinero-1.1.0';
+const VERSION = 'mi-dinero-2.0.0';
 const ARCHIVOS = [
   './',
   './index.html',
@@ -11,13 +11,17 @@ const ARCHIVOS = [
   './js/calc.js',
   './js/db.js',
   './js/dinero.js',
+  './js/divisas.js',
   './js/estado.js',
   './js/formularios.js',
   './js/foto.js',
   './js/graficas.js',
+  './js/modulos.js',
+  './js/monedas.js',
   './js/pantallas.js',
   './js/pin.js',
   './js/ui.js',
+  './js/viajes.js',
   './js/xlsx.js',
   './js/zip.js',
   './icons/icono-192.png',

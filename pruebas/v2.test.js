@@ -1,0 +1,176 @@
+// Pruebas de la v2.0: divisas, viajes, «Yo debo», plazos y dividir.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  saldos, resumenMes, deltaVista, deltaDivisa, estadoDeuda, movimientoAbono, movimientoPrestamo, totalPorCobrar, totalQueDebo,
+  fechaPlazo, estadoPlazos, proximosPagos, partesIguales, dividirGasto, viajeEnCurso, resumenViaje, CAT_TIPO_CAMBIO,
+} from '../js/calc.js';
+import { valuarDivisas, valorBase, tasaActual, listaTenencias } from '../js/divisas.js';
+import { fmt, sumarMesesAFecha } from '../js/dinero.js';
+import { fijarMonedaBase } from '../js/monedas.js';
+
+let n = 0;
+const mov = (o) => ({ id: `m${++n}`, fecha: '2026-12-10', bolsa: 'personal', cuenta: 'efectivo', creado: n, ...o });
+
+test('cambio de pesos a euros, gasto en euros y regreso con pérdida', () => {
+  const movs = [
+    mov({ tipo: 'ajuste', montoC: 1000000, cuenta: 'banco' }), // $10,000 en banco
+    mov({ id: 'c1', tipo: 'cambio', montoC: 200000, cuenta: 'banco', monedaDestino: 'EUR', montoDestinoC: 9800, bolsaDestino: 'personal', cuentaDestino: 'efectivo' }),
+    mov({ id: 'g1', tipo: 'gasto', moneda: 'EUR', montoC: 1200, categoriaId: 'comida', fecha: '2026-12-12' }),
+    mov({ id: 'c2', tipo: 'cambio', moneda: 'EUR', montoC: 8600, monedaDestino: 'MXN', montoDestinoC: 170000, bolsaDestino: 'personal', cuentaDestino: 'banco', fecha: '2026-12-20' }),
+  ];
+  const val = valuarDivisas(movs);
+  // €12 a $20.408163/€ = $244.90
+  assert.equal(val.valores.get('g1'), 24490);
+  // Los €86 restantes costaron $1,755.10; regresaron $1,700 → pérdida de $55.10
+  assert.equal(val.diferencias.get('c2'), -5510);
+  const s = saldos(movs);
+  assert.equal(s.personal.banco, 1000000 - 200000 + 170000);
+  assert.equal(s.personal.efectivo, 0); // los euros no se mezclan con los pesos
+  const r = resumenMes(movs, '2026-12');
+  assert.equal(r.gastos, 24490 + 5510);
+  assert.equal(r.categorias.find(c => c.id === CAT_TIPO_CAMBIO).total, 5510);
+  assert.equal(listaTenencias(val).length, 0); // ya no quedan euros
+});
+
+test('ganancia al regresar divisas cuenta como ingreso', () => {
+  const movs = [
+    mov({ id: 'c1', tipo: 'cambio', montoC: 100000, cuenta: 'banco', monedaDestino: 'USD', montoDestinoC: 5000, bolsaDestino: 'personal', cuentaDestino: 'efectivo' }),
+    mov({ id: 'c2', tipo: 'cambio', moneda: 'USD', montoC: 5000, monedaDestino: 'MXN', montoDestinoC: 105000, bolsaDestino: 'personal', cuentaDestino: 'banco' }),
+  ];
+  const r = resumenMes(movs, '2026-12');
+  assert.equal(r.ingresos, 5000);
+  assert.equal(r.gastos, 0);
+});
+
+test('tenencias, tasa y movimientos en divisa', () => {
+  const movs = [
+    mov({ id: 'c1', tipo: 'cambio', montoC: 200000, cuenta: 'banco', monedaDestino: 'EUR', montoDestinoC: 10000, bolsaDestino: 'personal', cuentaDestino: 'efectivo' }),
+    mov({ id: 'c2', tipo: 'cambio', montoC: 220000, cuenta: 'banco', monedaDestino: 'EUR', montoDestinoC: 10000, bolsaDestino: 'personal', cuentaDestino: 'efectivo' }),
+    mov({ id: 'g', tipo: 'gasto', moneda: 'EUR', montoC: 5000, categoriaId: 'comida' }),
+  ];
+  const val = valuarDivisas(movs);
+  assert.equal(val.valores.get('g'), 105000); // costo promedio $21/€
+  assert.equal(Math.round(tasaActual(val, 'EUR') * 100), 2100);
+  const t = listaTenencias(val);
+  assert.deepEqual(t.map(x => [x.moneda, x.qty, x.costo]), [['EUR', 15000, 315000]]);
+  assert.deepEqual(deltaDivisa(movs[2], 'todo'), { moneda: 'EUR', delta: -5000 });
+  assert.equal(deltaVista(movs[0], 'todo'), -200000);
+  assert.equal(valorBase({ montoC: 500 }, val), 500);
+});
+
+test('pago con tarjeta en el extranjero: gasto en pesos con el monto original', () => {
+  const movs = [mov({ id: 't', tipo: 'gasto', montoC: 91850, cuenta: 'banco', categoriaId: 'hospedaje', original: { moneda: 'EUR', montoC: 4500 }, viajeId: 'v1' })];
+  assert.equal(resumenMes(movs, '2026-12').gastos, 91850);
+  const rv = resumenViaje({ id: 'v1', inicio: '2026-12-10', fin: '2026-12-14' }, movs, null, '2026-12-20');
+  assert.deepEqual(rv.monedas.map(x => [x.moneda, x.montoC, x.baseC]), [['EUR', 4500, 91850]]);
+  assert.equal(rv.dias, 5);
+  assert.equal(rv.promedioDiaC, 18370);
+});
+
+test('resumen de viaje con efectivo en divisa y pérdida cambiaria', () => {
+  const v = { id: 'v', inicio: '2026-12-10', fin: '2026-12-12' };
+  const movs = [
+    mov({ id: 'c1', tipo: 'cambio', montoC: 100000, cuenta: 'banco', monedaDestino: 'EUR', montoDestinoC: 5000, bolsaDestino: 'personal', cuentaDestino: 'efectivo', viajeId: 'v' }),
+    mov({ id: 'g', tipo: 'gasto', moneda: 'EUR', montoC: 4000, categoriaId: 'comida', viajeId: 'v' }),
+    mov({ id: 'c2', tipo: 'cambio', moneda: 'EUR', montoC: 1000, monedaDestino: 'MXN', montoDestinoC: 18000, bolsaDestino: 'personal', cuentaDestino: 'banco', viajeId: 'v' }),
+    mov({ id: 'x', tipo: 'gasto', montoC: 999, categoriaId: 'comida' }), // fuera del viaje
+  ];
+  const rv = resumenViaje(v, movs, null, '2026-12-30');
+  assert.equal(rv.gastosC, 80000);
+  assert.equal(rv.tipoCambioC, 2000);
+  assert.equal(rv.totalC, 82000);
+  assert.equal(rv.dias, 3);
+  assert.equal(viajeEnCurso([v], '2026-12-11')?.id, 'v');
+  assert.equal(viajeEnCurso([v], '2026-12-13'), null);
+});
+
+test('yo debo: me prestaron dinero (neutro) y lo devuelvo en partes', () => {
+  const d = { id: 'd1', direccion: 'yo-debo', origen: 'prestado', persona: 'Ana', montoC: 300000, fecha: '2026-12-01', bolsa: 'personal' };
+  const entra = movimientoPrestamo(d, 'banco');
+  assert.equal(entra.tipo, 'prestamo-recibido');
+  const pago = movimientoAbono(d, { id: 'a1', montoC: 50000, cuenta: 'banco', fecha: '2026-12-05' });
+  assert.equal(pago.tipo, 'pago-prestamo');
+  const movs = [entra, pago];
+  assert.equal(saldos(movs).personal.banco, 250000);
+  assert.equal(resumenMes(movs, '2026-12').gastos, 0);
+  assert.equal(resumenMes(movs, '2026-12').ingresos, 0);
+  assert.equal(estadoDeuda(d, movs).pendiente, 250000);
+  assert.equal(totalQueDebo([d], movs), 250000);
+  assert.equal(totalPorCobrar([d], movs), 0);
+});
+
+test('yo debo: lo fiado cuenta como gasto de su categoría cuando se paga', () => {
+  const d = { id: 'd2', direccion: 'yo-debo', origen: 'fiado', persona: 'Ferretería', concepto: 'Material', categoriaId: 'material', montoC: 120000, fecha: '2026-11-20', bolsa: 'negocio' };
+  const pago = movimientoAbono(d, { id: 'a', montoC: 40000, cuenta: 'efectivo', fecha: '2026-12-03' });
+  assert.equal(pago.tipo, 'gasto');
+  assert.equal(pago.categoriaId, 'material');
+  assert.equal(resumenMes([pago], '2026-11').gastos, 0);
+  assert.equal(resumenMes([pago], '2026-12').gastos, 40000);
+});
+
+test('plazos: fechas, siguiente pago y próximos vencimientos', () => {
+  assert.equal(sumarMesesAFecha('2026-01-31', 1), '2026-02-28');
+  assert.equal(fechaPlazo({ frecuencia: 'mensual', primerPago: '2026-12-15' }, 2), '2027-02-15');
+  assert.equal(fechaPlazo({ frecuencia: 'semanal', primerPago: '2026-12-15' }, 2), '2026-12-29');
+  assert.equal(fechaPlazo({ frecuencia: 'quincenal', primerPago: '2026-12-01' }, 3), '2027-01-16');
+  const d = { id: 'p', direccion: 'yo-debo', origen: 'fiado', persona: 'Tienda', montoC: 600000, fecha: '2026-11-01', bolsa: 'personal',
+    plazos: { n: 6, montoC: 100000, frecuencia: 'mensual', primerPago: '2026-11-15' } };
+  const movs = [movimientoAbono(d, { id: 'a', montoC: 100000, cuenta: 'banco', fecha: '2026-11-15' })];
+  const ep = estadoPlazos(d, estadoDeuda(d, movs), '2026-12-10');
+  assert.equal(ep.pagados, 1);
+  assert.deepEqual(ep.siguiente, { numero: 2, fecha: '2026-12-15', montoC: 100000, vencido: false });
+  const prox = proximosPagos([d], movs, '2026-12-10');
+  assert.equal(prox.length, 1);
+  assert.equal(prox[0].numero, 2);
+  assert.equal(proximosPagos([d], movs, '2026-12-01').length, 0); // faltan más de 7 días
+  const vencida = { ...d, id: 'v', plazos: null, vence: '2026-12-01' };
+  assert.equal(proximosPagos([vencida], [], '2026-12-10')[0].vencido, true);
+});
+
+test('dividir un gasto en pesos entre 3', () => {
+  assert.deepEqual(partesIguales(100, 3), [34, 33, 33]);
+  const g = { id: 'g', tipo: 'gasto', montoC: 90000, cuenta: 'banco', bolsa: 'personal', categoriaId: 'comida', fecha: '2026-12-10', nota: 'Cena', creado: 1 };
+  const { movs, deudas } = dividirGasto(g, [{ persona: 'Luis', montoC: 30000 }, { persona: 'Ana ', montoC: 30000 }]);
+  assert.equal(movs[0].montoC, 30000); // mi parte
+  assert.equal(movs[0].tipo, 'gasto');
+  assert.deepEqual(movs.slice(1).map(m => [m.tipo, m.montoC, m.deudaId]), [['prestamo', 30000, 'g-a0'], ['prestamo', 30000, 'g-a1']]);
+  assert.equal(deudas[1].persona, 'Ana');
+  assert.equal(saldos(movs).personal.banco, -90000);
+  assert.equal(resumenMes(movs, '2026-12').gastos, 30000);
+  assert.equal(totalPorCobrar(deudas, movs), 60000);
+  // Cuando Luis paga, regresa como reembolso (no es ingreso)
+  const pago = movimientoAbono(deudas[0], { id: 'r', montoC: 30000, cuenta: 'banco', fecha: '2026-12-11' });
+  assert.equal(pago.tipo, 'reembolso');
+});
+
+test('dividir un gasto en euros en efectivo', () => {
+  const g = { id: 'e', tipo: 'gasto', moneda: 'EUR', montoC: 6000, cuenta: 'efectivo', bolsa: 'personal', categoriaId: 'comida', fecha: '2026-12-10', viajeId: 'v', creado: 1 };
+  const { movs, deudas } = dividirGasto(g, [{ persona: 'Luis', montoC: 2000 }], 20.5);
+  assert.equal(movs[0].montoC, 4000);
+  assert.equal(movs[1].moneda, 'EUR');
+  assert.equal(deudas[0].montoC, 41000);
+  assert.deepEqual(deudas[0].original, { moneda: 'EUR', montoC: 2000 });
+  assert.equal(deudas[0].viajeId, 'v');
+});
+
+test('dividir un pago con tarjeta (pesos, con monto original en euros)', () => {
+  const g = { id: 't', tipo: 'gasto', montoC: 120000, cuenta: 'banco', bolsa: 'personal', original: { moneda: 'EUR', montoC: 6000 }, fecha: '2026-12-10', creado: 1 };
+  const { movs, deudas } = dividirGasto(g, [{ persona: 'Luis', montoC: 3000 }]);
+  assert.equal(movs[0].montoC, 60000);
+  assert.deepEqual(movs[0].original, { moneda: 'EUR', montoC: 3000 });
+  assert.equal(deudas[0].montoC, 60000);
+  assert.deepEqual(deudas[0].original, { moneda: 'EUR', montoC: 3000 });
+});
+
+test('moneda principal distinta: los dólares son la base', () => {
+  fijarMonedaBase('USD');
+  try {
+    assert.equal(fmt(1250), '$12.50');
+    assert.equal(fmt(1250, { moneda: 'MXN' }), 'MXN 12.50');
+    const movs = [mov({ tipo: 'ingreso', moneda: 'USD', montoC: 1000, categoriaId: 'honorarios' })];
+    assert.equal(saldos(movs).personal.efectivo, 1000);
+  } finally {
+    fijarMonedaBase('MXN');
+  }
+});

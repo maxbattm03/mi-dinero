@@ -1,7 +1,5 @@
-// Montos en centavos enteros, fechas 'AAAA-MM-DD' en hora local. Sin dependencias.
-
-const fmtMXN = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
-const fmtMXN0 = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0, minimumFractionDigits: 0 });
+// Montos en centavos enteros, fechas 'AAAA-MM-DD' en hora local.
+import { formatoMoneda } from './monedas.js';
 
 /** Convierte texto ("1,234.50", "$80", "12.5") a centavos enteros. Devuelve NaN si no es válido. */
 export function aCentavos(entrada) {
@@ -17,10 +15,10 @@ export function aCentavos(entrada) {
   return negativo ? -c : c;
 }
 
-/** Centavos → "$1,234.50". `signo` agrega + a positivos; `corto` quita centavos. */
-export function fmt(c, { signo = false, corto = false } = {}) {
+/** Centavos → "$1,234.50" en la moneda principal (o en `moneda`). `signo` agrega + a positivos; `corto` quita centavos. */
+export function fmt(c, { signo = false, corto = false, moneda } = {}) {
   const v = Number(c) || 0;
-  const texto = (corto ? fmtMXN0 : fmtMXN).format(Math.abs(v) / 100);
+  const texto = formatoMoneda(v, moneda, corto);
   if (v < 0) return '−' + texto;
   return (signo && v > 0 ? '+' : '') + texto;
 }
@@ -97,4 +95,13 @@ export function fechaCorta(f) {
 export function uid() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
+/** Suma meses a una fecha conservando el día (31 ene + 1 mes → 28 o 29 feb). */
+export function sumarMesesAFecha(f, n) {
+  const [y, m, d] = String(f).split('-').map(Number);
+  const ym = sumarMeses(`${y}-${p2(m)}`, n);
+  const [y2, m2] = ym.split('-').map(Number);
+  const ultimo = new Date(y2, m2, 0).getDate();
+  return `${ym}-${p2(Math.min(d, ultimo))}`;
 }

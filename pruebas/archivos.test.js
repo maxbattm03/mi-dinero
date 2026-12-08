@@ -75,7 +75,7 @@ test('Excel: hojas con datos correctos y archivo para revisar con Python', async
   assert.equal(ventas[4], 10000); // total en pesos
   assert.equal(ventas[6], 9500); // limpio
   const deben = hojas[3].filas[0];
-  assert.equal(deben[6], 6000);
+  assert.equal(deben[7], 6000);
   const xlsx = crearExcel(datos);
   const partes = await leerZip(xlsx);
   assert.ok(partes.has('xl/worksheets/sheet6.xml'));
@@ -84,4 +84,26 @@ test('Excel: hojas con datos correctos y archivo para revisar con Python', async
   const dir = join(tmpdir(), 'mi-dinero-pruebas');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'prueba.xlsx'), xlsx);
+});
+
+test('v2: respaldo con viajes y Excel con divisas, «Yo debo» y viajes', async () => {
+  const datos = datosDemo();
+  datos.viajes = [{ id: 'v1', nombre: 'Viaje de prueba', emoji: '✈️', inicio: '2026-12-10', fin: '2026-12-12', monedas: ['EUR'], bolsa: 'personal', creado: 1 }];
+  datos.movimientos.push(
+    { id: 'c1', tipo: 'cambio', montoC: 200000, moneda: '', cuenta: 'banco', bolsa: 'personal', monedaDestino: 'EUR', montoDestinoC: 10000, bolsaDestino: 'personal', cuentaDestino: 'efectivo', fecha: '2026-12-10', viajeId: 'v1' },
+    { id: 'g1', tipo: 'gasto', moneda: 'EUR', montoC: 2500, cuenta: 'efectivo', bolsa: 'personal', categoriaId: 'comida', fecha: '2026-12-11', viajeId: 'v1' },
+  );
+  datos.deudas.push({ id: 'y1', direccion: 'yo-debo', origen: 'prestado', persona: 'Ana', concepto: 'Préstamo', montoC: 50000, fecha: '2026-12-01', bolsa: 'personal' });
+  const { contenido } = await leerRespaldo(crearRespaldo(datos, []));
+  assert.deepEqual(contenido.viajes, datos.viajes);
+  const hojas = hojasExcel(datos);
+  assert.deepEqual(hojas.map(h => h.nombre), ['Movimientos', 'Ventas', 'Costos de ventas', 'Me deben', 'Yo debo', 'Viajes', 'Resumen por mes', 'Gastos por categoría']);
+  const g = hojas[0].filas.find(f => f.includes('Viaje de prueba') && f[1] === 'Gasto');
+  assert.deepEqual(g.slice(5, 8), ['EUR', 25, 500]); // €25 a $20 = $500
+  assert.equal(hojas[5].filas[0][4], 500);
+  assert.equal(hojas[4].filas[0][7], 500);
+  // Un respaldo viejo (sin viajes) se acepta
+  const viejo = crearZip([{ nombre: 'datos.json', datos: JSON.stringify({ app: 'mi-dinero', version: 1, categorias: [], movimientos: [], ventas: [], deudas: [] }) }]);
+  assert.deepEqual((await leerRespaldo(viejo)).contenido.viajes, []);
+  writeFileSync(join(tmpdir(), 'mi-dinero-pruebas', 'prueba-v2.xlsx'), crearExcel(datos));
 });
