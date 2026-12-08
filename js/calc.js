@@ -207,6 +207,43 @@ export function movimientoPrestamo(d, cuenta) {
   };
 }
 
+/** Misma persona aunque cambien mayúsculas o espacios ("Luis " = "luis"). */
+export const clavePersona = p => String(p ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('es-MX');
+
+/** Junta las deudas por persona: [{ clave, persona, items: [{d, e}], total, abonado, pendiente, pendientes, desde }] */
+export function agruparPorPersona(deudas, movs) {
+  const grupos = new Map();
+  for (const d of deudas) {
+    const clave = clavePersona(d.persona);
+    if (!grupos.has(clave)) grupos.set(clave, { clave, items: [] });
+    grupos.get(clave).items.push({ d, e: estadoDeuda(d, movs) });
+  }
+  for (const g of grupos.values()) {
+    g.items.sort((a, b) => (a.d.fecha === b.d.fecha ? (a.d.creado || 0) - (b.d.creado || 0) : a.d.fecha < b.d.fecha ? -1 : 1));
+    g.persona = g.items.at(-1).d.persona.trim();
+    g.total = g.items.reduce((t, x) => t + x.d.montoC, 0);
+    g.abonado = g.items.reduce((t, x) => t + Math.min(x.e.abonado, x.d.montoC), 0);
+    g.pendientes = g.items.filter(x => !x.e.pagada);
+    g.pendiente = g.pendientes.reduce((t, x) => t + x.e.pendiente, 0);
+    g.desde = g.pendientes[0]?.d.fecha ?? null;
+  }
+  return [...grupos.values()];
+}
+
+/** Reparte un pago entre lo pendiente, empezando por lo más antiguo. items: [{d, e}] ya ordenados. */
+export function repartirPago(items, montoC) {
+  const out = [];
+  let resto = montoC;
+  for (const { d, e } of items) {
+    if (resto <= 0) break;
+    if (e.pendiente <= 0) continue;
+    const m = Math.min(resto, e.pendiente);
+    out.push({ deuda: d, montoC: m });
+    resto -= m;
+  }
+  return out;
+}
+
 export function totalPorCobrar(deudas, movs, vista = 'todo') {
   return deudas.filter(d => enVista(d.bolsa, vista)).reduce((t, d) => t + estadoDeuda(d, movs).pendiente, 0);
 }

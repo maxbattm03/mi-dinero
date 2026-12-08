@@ -4,6 +4,7 @@ import { estado, guardarConDeshacer, ajuste, fijarAjuste, categoria, alCambiar }
 import { aCentavos, fmt, aTextoMonto, conMiles, hoy, uid, fechaAmigable, fechaCorta, diasEntre } from './dinero.js';
 import {
   CUENTAS, BOLSAS, frecuencias, movimientosDeVenta, deudaDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
+  agruparPorPersona, clavePersona, repartirPago, enVista,
 } from './calc.js';
 import { prepararFoto, urlDeFoto } from './foto.js';
 import { obtener } from './db.js';
@@ -84,11 +85,11 @@ const datalistPersonas = id => h('datalist', { id }, listaPersonas().map(p => h(
 
 // ---------- Hoja de captura ----------
 
-export function abrirCaptura(tipo = 'gasto', existente = null) {
+export function abrirCaptura(tipo = 'gasto', existente = null, opciones = {}) {
   abrirHoja(cerrar => {
     const cuerpo = h('div', { class: 'captura-cuerpo' });
     const cont = h('div', { class: 'captura' });
-    const pintar = t => { cont.dataset.tipo = t; cuerpo.replaceChildren(FORMULARIOS[t](existente, cerrar)); };
+    const pintar = t => { cont.dataset.tipo = t; cuerpo.replaceChildren(FORMULARIOS[t](existente, cerrar, t === tipo ? opciones : {})); };
     cont.append(
       h('div', { class: 'barra-hoja' },
         h('button', { class: 'btn-texto', onClick: cerrar }, 'Cerrar'),
@@ -352,15 +353,15 @@ function formVenta(v, cerrar) {
 
 // ---------- Me deben (préstamo u otra cosa) ----------
 
-function formDeuda(d, cerrar) {
+function formDeuda(d, cerrar, opciones = {}) {
   const ed = !!d;
-  let origen = d?.origen ?? 'prestamo';
+  let origen = d?.origen ?? (opciones.persona ? 'otro' : 'prestamo');
   const movPrestamo = d ? estado.movimientos.find(m => m.id === `${d.id}-p`) : null;
   let cuenta = movPrestamo?.cuenta ?? ajuste('ultimaCuenta', 'efectivo');
-  let bolsa = d?.bolsa ?? 'personal';
+  let bolsa = d?.bolsa ?? opciones.bolsa ?? 'personal';
   let fecha = d?.fecha ?? hoy();
-  const persona = h('input', { type: 'text', value: d?.persona ?? '', placeholder: 'Nombre', list: 'dl-personas-d', maxlength: 60, autocapitalize: 'words' });
-  const concepto = h('input', { type: 'text', value: d?.concepto ?? '', placeholder: 'Ej. Le presté para la renta', maxlength: 80 });
+  const persona = h('input', { type: 'text', value: d?.persona ?? opciones.persona ?? '', placeholder: 'Nombre', list: 'dl-personas-d', maxlength: 60, autocapitalize: 'words' });
+  const concepto = h('input', { type: 'text', value: d?.concepto ?? '', placeholder: opciones.persona ? 'Ej. La comida del viernes' : 'Ej. Le presté para la renta', maxlength: 80 });
   const monto = campoDinero(d ? aTextoMonto(d.montoC) : '');
   const bloqueCuenta = h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, '¿De dónde salió el dinero?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; }));
   const pintarOrigen = () => { bloqueCuenta.hidden = origen !== 'prestamo'; };
@@ -379,9 +380,13 @@ function formDeuda(d, cerrar) {
   }
 
   pintarOrigen();
+  const yaDebe = !ed && opciones.persona
+    ? agruparPorPersona(estado.deudas, estado.movimientos).find(g => g.clave === clavePersona(opciones.persona))
+    : null;
   return h('div', { class: 'form' },
     datalistPersonas('dl-personas-d'),
     campo('¿Quién te debe?', persona),
+    yaDebe?.pendiente > 0 && h('p', { class: 'pendiente-nota' }, `${yaDebe.persona} ya te debe ${fmt(yaDebe.pendiente)}. Esto se suma a su total.`),
     campo('¿Cuánto?', monto.nodo),
     campo('¿Por qué?', concepto),
     segmentos([['prestamo', '🤝 Le presté dinero'], ['otro', '🧾 Me debe por otra cosa']], origen, x => { origen = x; pintarOrigen(); }),
@@ -441,6 +446,78 @@ export function abrirDeuda(id) {
     pintar();
     return cont;
   }, { completa: true });
+}
+
+// ---------- Me deben: todo lo de una persona ----------
+
+function grupoPersona(clave) {
+  const vista = ajuste('vista', 'todo');
+  return agruparPorPersona(estado.deudas.filter(d => enVista(d.bolsa, vista)), estado.movimientos).find(g => g.clave === clave);
+}
+
+const ORIGEN = { venta: 'Venta', prestamo: 'Préstamo', otro: null };
+
+/** Todo lo que te debe una persona: cada cosa por separado, su total y los pagos. */
+export function abrirPersona(clave) {
+  abrirHoja(cerrar => {
+    const cont = h('div', { class: 'detalle-deuda' });
+    const filaConcepto = ({ d, e }) => h('button', { class: `fila-mov ${e.pagada ? 'pagada' : ''}`, onClick: () => abrirDeuda(d.id) },
+      h('span', { class: 'icono-cat', style: { background: e.pagada ? '#29A36A22' : '#2E86AB22' } }, e.pagada ? '✅' : d.origen === 'venta' ? '🏷️' : d.origen === 'prestamo' ? '🤝' : '🧾'),
+      h('span', { class: 'fila-texto' },
+        h('span', { class: 'fila-titulo' }, d.concepto || 'Sin concepto'),
+        h('span', { class: 'fila-sub' }, [fechaCorta(d.fecha), ORIGEN[d.origen], !e.pagada && e.abonado > 0 ? `pagó ${fmt(e.abonado)} de ${fmt(d.montoC)}` : null].filter(Boolean).join(' · '))),
+      h('span', { class: `fila-monto ${e.pagada ? 'tenue' : 'azul'}` }, fmt(e.pagada ? d.montoC : e.pendiente)));
+    const pintar = () => {
+      const g = grupoPersona(clave);
+      if (!g) { cerrar(); return; }
+      const pagadas = g.items.filter(x => x.e.pagada);
+      const n = g.items.length;
+      llenar(cont,
+        barraHoja(g.persona, cerrar),
+        h('div', { class: 'deuda-cabeza' },
+          g.pendiente > 0 ? h('p', { class: 'grande' }, `Te debe ${fmt(g.pendiente)}`) : h('p', { class: 'grande pos' }, '✅ Ya te pagó todo'),
+          h('p', { class: 'tenue' }, `${n} cosa${n === 1 ? '' : 's'} anotada${n === 1 ? '' : 's'} · ha pagado ${fmt(g.abonado)} de ${fmt(g.total)}`),
+          barraProgreso(g.total ? g.abonado / g.total : 1, 'var(--verde)')),
+        g.pendiente > 0 && h('div', { class: 'acciones dobles' },
+          h('button', { class: 'btn primario', onClick: () => abrirAbonoPersona(clave, true) }, '✅ Ya me pagó todo'),
+          h('button', { class: 'btn secundario', onClick: () => abrirAbonoPersona(clave, false) }, 'Me dio una parte')),
+        h('button', { class: 'btn secundario ancho', onClick: () => abrirCaptura('deuda', null, { persona: g.persona, bolsa: g.items.at(-1).d.bolsa }) }, '＋ Me debe otra cosa'),
+        h('h3', { class: 'titulo-chico' }, 'Lo que te debe'),
+        g.pendientes.length ? h('div', { class: 'lista grupo' }, g.pendientes.map(filaConcepto)) : h('p', { class: 'tenue centro' }, 'Nada pendiente 🙌'),
+        pagadas.length > 0 && h('details', { class: 'pagadas' }, h('summary', null, `Ya pagado (${pagadas.length})`), h('div', { class: 'lista grupo' }, pagadas.map(filaConcepto))));
+    };
+    const quitar = alCambiar(() => { if (cont.isConnected) pintar(); else quitar(); });
+    pintar();
+    return cont;
+  }, { completa: true });
+}
+
+/** Pago de una persona que debe varias cosas: se abona primero a lo más antiguo. */
+function abrirAbonoPersona(clave, completo) {
+  const g = grupoPersona(clave);
+  if (!g || g.pendiente <= 0) return;
+  let cuenta = ajuste('ultimaCuenta', 'efectivo');
+  let fecha = hoy();
+  const monto = campoDinero(completo ? aTextoMonto(g.pendiente) : '');
+  abrirHoja(cerrar => {
+    async function alGuardar() {
+      const montoC = aCentavos(monto.input.value);
+      if (!(montoC > 0)) return aviso('Escribe cuánto te pagó.');
+      if (montoC > g.pendiente) return aviso(`Te debe ${fmt(g.pendiente)}; no puede pagar más que eso.`);
+      const ops = repartirPago(g.pendientes, montoC).map(x => ({ tienda: 'movimientos', poner: movimientoAbono(x.deuda, { id: uid(), montoC: x.montoC, cuenta, fecha }) }));
+      const deshacer = await guardarConDeshacer(ops);
+      cerrar();
+      vibrar(20);
+      aviso(montoC === g.pendiente ? `🎉 ${g.persona} ya te pagó todo` : `Pago de ${fmt(montoC)} registrado`, { accion: 'Deshacer', alAccion: deshacer });
+    }
+    return h('div', { class: 'form' },
+      h('h2', { class: 'titulo-hoja' }, completo ? `${g.persona} te pagó todo` : `¿Cuánto te dio ${g.persona}?`),
+      campo('Monto', monto.nodo, `Te debe en total: ${fmt(g.pendiente)}`),
+      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, '¿Dónde lo recibiste?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; })),
+      h('div', { class: 'fila-controles' }, chipFecha(fecha, x => { fecha = x; })),
+      !completo && g.pendientes.length > 1 && h('p', { class: 'tenue' }, 'Como te debe varias cosas, el pago se abona primero a la más antigua.'),
+      h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: alGuardar }, 'Registrar pago')));
+  });
 }
 
 function abrirAbono(d, completo) {

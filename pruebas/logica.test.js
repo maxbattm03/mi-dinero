@@ -127,6 +127,33 @@ test('préstamo: sale y regresa sin contar como gasto ni ingreso', () => {
   assert.equal(estadoDeuda(d, movs).pagada, true);
 });
 
+test('me deben por persona: suma conceptos y reparte pagos de lo más antiguo a lo más nuevo', async () => {
+  const { agruparPorPersona, repartirPago } = await import('../js/calc.js');
+  const D = (id, persona, montoC, fecha, origen = 'otro') => ({ id, persona, concepto: id, montoC, fecha, origen, bolsa: 'personal', creado: 1 });
+  const deudas = [D('tacos', 'Luis', 30000, '2026-12-01'), D('renta', 'luis ', 200000, '2026-11-15', 'prestamo'), D('render', 'Ana', 500000, '2026-12-02')];
+  const movs = [movimientoAbono(deudas[1], { id: 'a', montoC: 50000, cuenta: 'efectivo', fecha: '2026-12-03' })];
+  const grupos = agruparPorPersona(deudas, movs);
+  assert.equal(grupos.length, 2);
+  const luis = grupos.find(g => g.clave === 'luis');
+  assert.equal(luis.items.length, 2);
+  assert.equal(luis.total, 230000);
+  assert.equal(luis.abonado, 50000);
+  assert.equal(luis.pendiente, 180000);
+  assert.equal(luis.desde, '2026-11-15');
+  assert.equal(luis.items[0].d.id, 'renta'); // lo más antiguo primero
+  // Pago de $1,600: primero liquida la renta ($1,500 pendientes) y el resto va a los tacos.
+  const reparto = repartirPago(luis.pendientes, 160000);
+  assert.deepEqual(reparto.map(x => [x.deuda.id, x.montoC]), [['renta', 150000], ['tacos', 10000]]);
+  // Pagar todo deja a Luis en cero.
+  const pagos = repartirPago(luis.pendientes, luis.pendiente).map((x, i) => movimientoAbono(x.deuda, { id: 'p' + i, montoC: x.montoC, cuenta: 'banco', fecha: '2026-12-08' }));
+  const despues = agruparPorPersona(deudas, [...movs, ...pagos]).find(g => g.clave === 'luis');
+  assert.equal(despues.pendiente, 0);
+  assert.equal(despues.pendientes.length, 0);
+  // La renta era préstamo: su pago no cuenta como ingreso; los tacos sí.
+  assert.equal(pagos[0].tipo, 'reembolso');
+  assert.equal(pagos[1].tipo, 'ingreso');
+});
+
 test('categorías iniciales: ids únicos y de sistema presentes', () => {
   const cs = categoriasIniciales();
   assert.equal(new Set(cs.map(c => c.id)).size, cs.length);

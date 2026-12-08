@@ -4,15 +4,15 @@ import { estado, ajuste, fijarAjuste, categoria, avisarCambio, irA, guardar, car
 import { fmt, aCentavos, hoy, mesDe, nombreMes, sumarMeses, fechaAmigable, fechaCorta, diasEntre, uid } from './dinero.js';
 import {
   CUENTAS, BOLSAS, COLORES, saldos, saldoVista, deltaVista, tocaVista, enVista, resumenMes, serieMeses, resumenVentas,
-  limpioVenta, estadoDeuda, totalPorCobrar, categoriasIniciales,
+  limpioVenta, estadoDeuda, totalPorCobrar, categoriasIniciales, agruparPorPersona,
 } from './calc.js';
 import { dona, barrasMeses, barraProgreso } from './graficas.js';
-import { abrirCaptura, abrirMovimiento, abrirDeuda, abrirAjusteSaldo } from './formularios.js';
+import { abrirCaptura, abrirMovimiento, abrirPersona, abrirAjusteSaldo } from './formularios.js';
 import { crearRespaldo, leerRespaldo, crearExcel } from './archivos.js';
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '1.0.0';
+export const VERSION_APP = '1.1.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------
@@ -193,28 +193,35 @@ function hace(fecha) {
 
 export function pantallaDeudas() {
   const vista = ajuste('vista', 'todo');
-  const ds = estado.deudas.filter(d => enVista(d.bolsa, vista)).map(d => ({ d, e: estadoDeuda(d, estado.movimientos) }));
-  const pendientes = ds.filter(x => !x.e.pagada).sort((a, b) => (a.d.fecha < b.d.fecha ? -1 : 1));
-  const pagadas = ds.filter(x => x.e.pagada).sort((a, b) => (a.d.fecha < b.d.fecha ? 1 : -1));
-  const total = pendientes.reduce((t, x) => t + x.e.pendiente, 0);
-  const personas = new Set(pendientes.map(x => x.d.persona)).size;
-  const fila = ({ d, e }) => h('button', { class: `fila-mov ${e.pagada ? 'pagada' : ''}`, onClick: () => abrirDeuda(d.id) },
-    h('span', { class: 'icono-cat', style: { background: e.pagada ? '#29A36A22' : '#2E86AB22' } }, e.pagada ? '✅' : d.origen === 'venta' ? '🏷️' : '🤝'),
-    h('span', { class: 'fila-texto' },
-      h('span', { class: 'fila-titulo' }, d.persona),
-      h('span', { class: 'fila-sub' }, [d.concepto, e.pagada ? null : hace(d.fecha)].filter(Boolean).join(' · ')),
-      !e.pagada && e.abonado > 0 && barraProgreso(e.abonado / d.montoC, 'var(--verde)')),
-    h('span', { class: `fila-monto ${e.pagada ? 'tenue' : 'azul'}` }, fmt(e.pagada ? d.montoC : e.pendiente)));
+  const grupos = agruparPorPersona(estado.deudas.filter(d => enVista(d.bolsa, vista)), estado.movimientos);
+  const conDeuda = grupos.filter(g => g.pendiente > 0).sort((a, b) => b.pendiente - a.pendiente);
+  const alCorriente = grupos.filter(g => g.pendiente === 0).sort((a, b) => (a.items.at(-1).d.fecha < b.items.at(-1).d.fecha ? 1 : -1));
+  const total = conDeuda.reduce((t, g) => t + g.pendiente, 0);
+  const fila = g => {
+    const pagado = g.pendiente === 0;
+    const n = g.pendientes.length;
+    const sub = pagado
+      ? `${g.items.length} cosa${g.items.length === 1 ? '' : 's'} · todo pagado`
+      : n === 1 ? `${g.pendientes[0].d.concepto || 'Sin concepto'} · ${hace(g.desde)}` : `${n} cosas · ${hace(g.desde)}`;
+    return h('button', { class: `fila-mov ${pagado ? 'pagada' : ''}`, onClick: () => abrirPersona(g.clave) },
+      h('span', { class: `icono-cat avatar ${pagado ? 'pagado' : ''}` }, pagado ? '✅' : (g.persona[0] || '?').toLocaleUpperCase('es-MX')),
+      h('span', { class: 'fila-texto' },
+        h('span', { class: 'fila-titulo' }, g.persona),
+        h('span', { class: 'fila-sub' }, sub),
+        !pagado && g.abonado > 0 && barraProgreso(g.abonado / g.total, 'var(--verde)')),
+      h('span', { class: `fila-monto ${pagado ? 'tenue' : 'azul'}` }, fmt(pagado ? g.total : g.pendiente)),
+      h('span', { class: 'chevron' }, '›'));
+  };
   return h('div', { class: 'pantalla' },
     h('header', { class: 'encabezado' }, h('h1', null, 'Me deben'), h('button', { class: 'btn chico primario', onClick: () => abrirCaptura('deuda') }, '＋ Anotar')),
     selectorVista(),
     h('section', { class: 'tarjeta saldo azul' },
       h('p', { class: 'etq' }, 'Te deben en total'),
       h('p', { class: 'saldo-total' }, fmt(total)),
-      h('p', { class: 'etq' }, total ? `${personas} persona${personas === 1 ? '' : 's'} · toca una para registrar que te pagó` : 'Nadie te debe nada 🙌')),
-    pendientes.length ? h('div', { class: 'lista grupo' }, pendientes.map(fila))
+      h('p', { class: 'etq' }, total ? `${conDeuda.length} persona${conDeuda.length === 1 ? '' : 's'} · toca una para ver qué te debe o anotarle algo más` : 'Nadie te debe nada 🙌')),
+    conDeuda.length ? h('div', { class: 'lista grupo' }, conDeuda.map(fila))
       : vacio('🤝', 'Todo cobrado', 'Cuando prestes dinero o alguien te quede a deber, anótalo aquí.'),
-    pagadas.length > 0 && h('details', { class: 'pagadas' }, h('summary', null, `Ya me pagaron (${pagadas.length})`), h('div', { class: 'lista grupo' }, pagadas.slice(0, 50).map(fila))));
+    alCorriente.length > 0 && h('details', { class: 'pagadas' }, h('summary', null, `Ya me pagaron (${alCorriente.length})`), h('div', { class: 'lista grupo' }, alCorriente.slice(0, 50).map(fila))));
 }
 
 // ---------- Resumen ----------

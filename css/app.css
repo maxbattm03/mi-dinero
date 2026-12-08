@@ -261,6 +261,9 @@ details.pagadas summary { cursor: pointer; color: var(--tenue); font-weight: 600
 .progreso { height: 8px; border-radius: 99px; background: var(--tarjeta-2); overflow: hidden; }
 .progreso > div { height: 100%; border-radius: 99px; transition: width .3s; }
 .fila-mov.estatica { cursor: default; }
+.avatar { background: color-mix(in srgb, var(--azul) 16%, transparent); color: var(--azul); font-weight: 750; font-size: 18px; border-radius: 50%; }
+.avatar.pagado { background: color-mix(in srgb, var(--verde) 16%, transparent); font-size: 18px; }
+.btn.ancho { width: 100%; margin-top: 10px; }
 
 /* Resumen */
 .dona-cont { display: grid; place-items: center; }
