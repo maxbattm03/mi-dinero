@@ -73,6 +73,7 @@ export function categoriasIniciales() {
 
 /** Cómo mueve un movimiento el dinero: lista de {cuenta, bolsa, moneda, delta}. moneda '' = principal. */
 export function efectos(m) {
+  if (!m.cuenta) return []; // sin cuenta no mueve dinero (costo que aún debes, inversión solo anotada, valor de inversión)
   const base = { cuenta: m.cuenta, bolsa: m.bolsa, moneda: m.moneda || '' };
   switch (m.tipo) {
     case 'gasto':
@@ -266,7 +267,9 @@ export function movimientosDeVenta(v) {
   }
   (v.costos || []).forEach((k, i) => {
     if (k.montoC > 0) {
-      out.push({ ...base, id: `${v.id}-k${i}`, tipo: 'gasto', montoC: k.montoC, categoriaId: CAT_COSTO, nota: [k.concepto, v.cliente].filter(Boolean).join(' · ') });
+      // Un costo que aún debes cuenta como costo (gasto) en la fecha de la venta, pero no sale de ninguna cuenta: queda en «Yo debo».
+      out.push({ ...base, id: `${v.id}-k${i}`, tipo: 'gasto', montoC: k.montoC, categoriaId: CAT_COSTO, nota: [k.concepto, v.cliente, k.debeA && `lo debes a ${k.debeA}`].filter(Boolean).join(' · '),
+        ...(k.debeA ? { cuenta: null, debeA: k.debeA } : {}) });
     }
   });
   return out;
@@ -282,6 +285,41 @@ export function deudaDeVenta(v, previa = null) {
   };
 }
 
+/**
+ * «Yo debo» que dejan los costos de una venta que aún no pagas: uno por proveedor (suma sus costos).
+ * Pagarlos después no es otro gasto: el costo ya contó el día de la venta.
+ */
+export function deudasDeCostos(v, previas = []) {
+  const porPersona = new Map();
+  for (const k of v.costos || []) {
+    if (!k.debeA || !(k.montoC > 0)) continue;
+    const clave = clavePersona(k.debeA);
+    const x = porPersona.get(clave) ?? { persona: k.debeA.trim(), montoC: 0, conceptos: [] };
+    x.montoC += k.montoC;
+    if (k.concepto) x.conceptos.push(k.concepto);
+    porPersona.set(clave, x);
+  }
+  return [...porPersona].map(([clave, x]) => {
+    const id = `${v.id}-p-${clave}`;
+    const previa = previas.find(d => d.id === id);
+    return {
+      ...(previa || {}), id, direccion: 'yo-debo', persona: x.persona, concepto: [x.conceptos.join(', ') || 'Costo', `venta a ${v.cliente || 'cliente'}`].join(' · '),
+      montoC: x.montoC, fecha: v.fecha, ventaId: v.id, origen: 'costo', categoriaId: CAT_COSTO, bolsa: v.bolsa, creado: previa?.creado ?? v.creado ?? Date.now(),
+    };
+  });
+}
+
+/** Lo pendiente de una venta: lo que te debe el cliente y lo que debes a proveedores. */
+export function pendientesDeVenta(v, deudas, movs) {
+  const propias = deudas.filter(d => d.ventaId === v.id);
+  const cliente = propias.find(d => !esYoDebo(d)) ?? null;
+  const proveedores = propias.filter(d => esYoDebo(d)).map(d => ({ d, e: estadoDeuda(d, movs) }));
+  return {
+    cliente, teDeben: cliente ? estadoDeuda(cliente, movs).pendiente : 0,
+    proveedores, debes: proveedores.reduce((t, x) => t + x.e.pendiente, 0),
+  };
+}
+
 export function resumenVentas(ventas, ym, vista = 'todo') {
   const lista = ventas.filter(v => v.fecha?.startsWith(ym) && enVista(v.bolsa, vista));
   const totalC = lista.reduce((t, v) => t + v.totalC, 0);
@@ -294,7 +332,7 @@ export function resumenVentas(ventas, ym, vista = 'todo') {
 
 export const esYoDebo = d => d.direccion === 'yo-debo';
 /** Tipos de deuda en los que el dinero solo se presta y regresa (no es gasto ni ingreso). */
-const SOLO_PRESTAMO = new Set(['prestamo', 'dividido', 'prestado']);
+const SOLO_PRESTAMO = new Set(['prestamo', 'dividido', 'prestado', 'costo']); // 'costo': ya contó como costo de la venta
 
 export function estadoDeuda(d, movs) {
   const abonos = movs.filter(m => m.deudaId === d.id && m.origen === 'abono').sort((a, b) => (a.fecha < b.fecha ? -1 : 1));

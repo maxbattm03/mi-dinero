@@ -16,7 +16,7 @@ Al abrirla por primera vez eliges tu moneda, si tienes negocio y qué secciones 
 - **Cuentas y tarjetas** (Ajustes): agrega tus bancos, tarjetas de débito y de crédito con su nombre. En Inicio ves el saldo de cada una; en las de crédito, cuánto debes y cuánto tienes disponible. Con el día de corte y de pago, Inicio te avisa cuánto pagar para no generar intereses. Comprar con la tarjeta de crédito es gasto ese día; pagarla es «Mover» (botón «Pagar la tarjeta»), no otro gasto. Si prefieres que no pregunte la cuenta cada vez, prende «Recordar la última cuenta».
 - **Cuentas con varias monedas** (por ejemplo Revolut con pesos y euros): al crear o editar la cuenta agrega «Otras monedas», cuánto tienes y a cuánto te costó. Cada gasto lo registras en su moneda: en EUR elige «Revolut EUR» y se descuenta de tus euros; en pesos, de tus pesos. Para pasar pesos a euros dentro de la cuenta usa «Cambio». En Inicio ves cada moneda y el total aproximado.
 - **Personal / Negocio** (si prendiste Negocio): elige a qué bolsa va cada movimiento. Arriba en Inicio puedes ver Todo, solo Personal o solo Negocio.
-- **Venta**: pon cuánto cobras, cuánto te pagaron ya y lo que te cuesta esa venta (material, traslados…). La app te dice cuánto te queda limpio. Si te quedan a deber, se anota sola en «Me deben».
+- **Venta**: pon cuánto cobras, cuánto te pagaron ya y lo que te cuesta esa venta (material, traslados…). La app te dice cuánto te queda limpio. Si te quedan a deber, se anota sola en «Me deben». Si un costo aún no lo pagas, márcalo «Lo debo» con el nombre del proveedor: se anota en «Yo debo», cuenta como costo el día de la venta y pagarle después no es otro gasto. Le abonas desde la venta, desde Deudas o cuando registras que el cliente te pagó.
 - **Deudas → Me deben**: toca a la persona y luego «Ya me pagó todo» o «Me dio una parte».
 - **Deudas → Yo debo**: lo que te prestaron (no cuenta como ingreso ni el pago como gasto) o lo que te fiaron (cada pago cuenta como gasto de su categoría). Puede ser a plazos; Inicio te avisa los pagos de la semana.
 - **Viajes**: crea un viaje con sus monedas. «Cambié dinero» guarda tu tipo de cambio real; los gastos en euros, dólares, etc. valen lo que te costó esa moneda. Con tarjeta anotas lo que te cobró el banco (o se estima y luego lo corriges). «Dividir» anota tu parte como gasto y la de cada amigo en «Me deben».
@@ -33,7 +33,7 @@ Para recuperarlo en otro teléfono: instala la app → Ajustes → **Restaurar u
 ## Qué no hace (todavía)
 - Leer tickets automáticamente: es la fase 2.
 - Bloqueo con Face ID: solo PIN de 4 números, que tapa la pantalla pero no cifra los datos.
-- Cada costo de una venta sale de la misma cuenta que la venta.
+- Cada costo pagado de una venta sale de la misma cuenta que la venta.
 - Meses sin intereses ni el cálculo de intereses de la tarjeta: solo te dice cuánto pagar para no generarlos.
 - Tipos de cambio de internet: las divisas valen lo que te costaron, no el precio del día.
 - Cambiar la moneda principal no convierte los montos; solo cambia el símbolo.

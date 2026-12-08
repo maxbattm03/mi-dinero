@@ -4,7 +4,7 @@ import { estado, ajuste, fijarAjuste, categoria, avisarCambio, irA, guardar, car
 import { fmt, aCentavos, hoy, mesDe, nombreMes, sumarMeses, fechaAmigable, fechaCorta, diasEntre, uid } from './dinero.js';
 import {
   BOLSAS, COLORES, saldos, saldoVista, estadoTarjeta, pagosTarjetas, bolsasDeVista, deltaVista, tocaVista, enVista, resumenMes, serieMeses, resumenVentas,
-  limpioVenta, estadoDeuda, totalPorCobrar, categoriasIniciales, agruparPorPersona, totalQueDebo, proximosPagos, deltaDivisa, CAT_TIPO_CAMBIO,
+  limpioVenta, estadoDeuda, totalPorCobrar, pendientesDeVenta, categoriasIniciales, agruparPorPersona, totalQueDebo, proximosPagos, deltaDivisa, CAT_TIPO_CAMBIO,
 } from './calc.js';
 import { valorBase, divisasDeCuenta } from './divisas.js';
 import { MONEDAS, infoMoneda, monedaBase, fijarMonedaBase, esBase } from './monedas.js';
@@ -18,7 +18,7 @@ import { cuentasDe, nombreCuenta, abrirCuentas, abrirTarjeta } from './cuentas.j
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '2.3.0';
+export const VERSION_APP = '2.4.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------
@@ -268,6 +268,7 @@ export function pantallaVentas() {
   const rv = resumenVentas(estado.ventas, ym, vista);
   const lista = estado.ventas.filter(v => v.fecha.startsWith(ym) && enVista(v.bolsa, vista)).sort((a, b) => (a.fecha === b.fecha ? b.creado - a.creado : a.fecha < b.fecha ? 1 : -1));
   const porCobrar = totalPorCobrar(estado.deudas.filter(d => d.origen === 'venta'), estado.movimientos, vista);
+  const aProveedores = totalQueDebo(estado.deudas.filter(d => d.origen === 'costo'), estado.movimientos, vista);
   return h('div', { class: 'pantalla' },
     h('header', { class: 'encabezado' }, h('h1', null, 'Ventas'), h('button', { class: 'btn chico primario', onClick: () => abrirCaptura('venta') }, '＋ Venta')),
     navMes(),
@@ -278,7 +279,8 @@ export function pantallaVentas() {
         tarjetaDato('Limpio', fmt(rv.limpioC, { corto: true }), 'pos fuerte')),
       rv.totalC > 0 && h('div', { class: 'margen' }, barraProgreso(rv.margen, 'var(--verde)'),
         h('small', null, `De cada $100 que cobraste te quedaron $${Math.round(rv.margen * 100)} · ${rv.n} venta${rv.n === 1 ? '' : 's'}`)),
-      porCobrar > 0 && h('button', { class: 'pendiente-nota', onClick: () => { estado.dirDeudas = 'me-deben'; irA('deudas'); } }, `Te deben ${fmt(porCobrar)} de ventas →`)),
+      porCobrar > 0 && h('button', { class: 'pendiente-nota', onClick: () => { estado.dirDeudas = 'me-deben'; irA('deudas'); } }, `Te deben ${fmt(porCobrar)} de ventas →`),
+      aProveedores > 0 && h('button', { class: 'pendiente-nota error', onClick: () => { estado.dirDeudas = 'yo-debo'; irA('deudas'); } }, `Debes ${fmt(aProveedores)} a proveedores →`)),
     lista.length
       ? h('div', { class: 'lista grupo' }, lista.map(filaVenta))
       : vacio('🏷️', `Sin ventas en ${nombreMes(ym, { conAño: false })}`, 'Registra lo que cobras y lo que te cuesta cada trabajo para saber cuánto te queda limpio.',
@@ -286,15 +288,16 @@ export function pantallaVentas() {
 }
 
 function filaVenta(v) {
-  const deuda = estado.deudas.find(d => d.ventaId === v.id);
-  const pend = deuda ? estadoDeuda(deuda, estado.movimientos).pendiente : 0;
+  const p = pendientesDeVenta(v, estado.deudas, estado.movimientos);
   const limpio = limpioVenta(v);
   return h('button', { class: 'fila-mov', onClick: () => abrirCaptura('venta', v) },
     h('span', { class: 'icono-cat', style: { background: '#2E86AB22' } }, v.tipoVenta === 'reventa' ? '📦' : '🛠️'),
     h('span', { class: 'fila-texto' },
       h('span', { class: 'fila-titulo' }, v.cliente),
       h('span', { class: 'fila-sub' }, [v.concepto, fechaCorta(v.fecha)].filter(Boolean).join(' · ')),
-      pend > 0 && h('span', { class: 'etiqueta-pend' }, `Te deben ${fmt(pend)}`)),
+      (p.teDeben > 0 || p.debes > 0) && h('span', { class: 'etiquetas-pend' },
+        p.teDeben > 0 && h('span', { class: 'etiqueta-pend' }, `Te deben ${fmt(p.teDeben)}`),
+        p.debes > 0 && h('span', { class: 'etiqueta-pend debes' }, `Debes ${fmt(p.debes)}`))),
     h('span', { class: 'fila-monto' }, h('span', { class: 'tenue chico' }, fmt(v.totalC)), h('span', { class: limpio >= 0 ? 'pos' : 'neg' }, `${fmt(limpio)} limpio`)));
 }
 

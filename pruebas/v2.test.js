@@ -280,3 +280,37 @@ test('v2.3: inversiones en pesos (desde cuenta y solo anotadas) y en dólares', 
   assert.equal(tocaVista(movs[2], 'negocio'), false);
   assert.equal(saldoVista(s, 'todo').total, 1000000 - 150000 + 30000 - 200000);
 });
+
+test('v2.4: venta con costo que se debe a un proveedor', async () => {
+  const { deudasDeCostos, pendientesDeVenta, movimientosDeVenta, deudaDeVenta, resumenVentas } = await import('../js/calc.js');
+  fijarMonedaBase('MXN');
+  // Vendes en $1,500, te pagan $500; el material ($800) se lo debes a Proveedor; el envío ($100) ya lo pagaste.
+  const v = { id: 'v1', fecha: '2026-12-05', cliente: 'Ana', concepto: 'Mesa', totalC: 150000, cobradoC: 50000, cuenta: 'banco', bolsa: 'negocio', creado: 1,
+    costos: [{ concepto: 'Material', montoC: 80000, debeA: 'Proveedor' }, { concepto: 'Envío', montoC: 10000 }] };
+  const movs = [mov({ tipo: 'ajuste', bolsa: 'negocio', cuenta: 'banco', montoC: 100000, fecha: '2026-12-01' }), ...movimientosDeVenta(v)];
+  const deudas = [deudaDeVenta(v), ...deudasDeCostos(v)];
+  assert.equal(deudas.length, 2);
+  const dp = deudas[1];
+  assert.deepEqual([dp.direccion, dp.persona, dp.montoC, dp.origen, dp.ventaId], ['yo-debo', 'Proveedor', 80000, 'costo', 'v1']);
+  // El banco: +1,000 inicial +500 cobrado −100 envío; el material no sale de ninguna cuenta todavía.
+  assert.equal(saldos(movs).negocio.banco, 100000 + 50000 - 10000);
+  // El mes: vendiste 500 (cobrado), costos 900 en la fecha de la venta. La venta: 1,500 − 900 = 600 limpios.
+  const r = resumenMes(movs, '2026-12', 'negocio');
+  assert.equal(r.gastos, 90000);
+  assert.equal(resumenVentas([v], '2026-12').limpioC, 60000);
+  let p = pendientesDeVenta(v, deudas, movs);
+  assert.deepEqual([p.teDeben, p.debes], [100000, 80000]);
+  // Abonas $300 al proveedor desde el banco: no es otro gasto.
+  movs.push(movimientoAbono(dp, { id: 'ab1', montoC: 30000, cuenta: 'banco', fecha: '2026-12-06' }));
+  assert.equal(movs.at(-1).tipo, 'pago-prestamo');
+  assert.equal(resumenMes(movs, '2026-12', 'negocio').gastos, 90000);
+  assert.equal(saldos(movs).negocio.banco, 140000 - 30000);
+  p = pendientesDeVenta(v, deudas, movs);
+  assert.equal(p.debes, 50000);
+  // Dos costos al mismo proveedor (aunque cambie mayúsculas) se juntan; al editar se conserva el registro.
+  const v2 = { ...v, costos: [{ concepto: 'Madera', montoC: 50000, debeA: 'Proveedor' }, { concepto: 'Barniz', montoC: 20000, debeA: 'proveedor ' }] };
+  const d2 = deudasDeCostos(v2, deudas);
+  assert.equal(d2.length, 1);
+  assert.equal(d2[0].montoC, 70000);
+  assert.equal(d2[0].id, dp.id);
+});

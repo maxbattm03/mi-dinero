@@ -53,7 +53,7 @@ const TIPO_MOV = {
   ajuste: 'Ajuste de saldo', cambio: 'Cambio de moneda', 'prestamo-recibido': 'Préstamo recibido', 'pago-prestamo': 'Pago de préstamo',
   inversion: 'Dinero a inversión', 'retiro-inversion': 'Retiro de inversión',
 };
-const ORIGEN_DEUDA = { venta: 'Venta', prestamo: 'Préstamo', otro: 'Otro', dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado o proveedor' };
+const ORIGEN_DEUDA = { venta: 'Venta', prestamo: 'Préstamo', otro: 'Otro', dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado o proveedor', costo: 'Costo de una venta' };
 let nombresCuenta = new Map();
 const nomCuenta = (c, b = 'personal') => nombresCuenta.get(claveCuenta(b, c)) ?? CUENTAS[c]?.nombre ?? c ?? '';
 const nomBolsa = b => BOLSAS[b]?.nombre ?? '';
@@ -140,8 +140,8 @@ export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [
       ]),
     }, {
       nombre: 'Costos de ventas',
-      columnas: [{ titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Cliente o proyecto', ancho: 24 }, { titulo: 'Venta', ancho: 28 }, { titulo: 'Costo', ancho: 28 }, { titulo: 'Monto', tipo: 'dinero' }],
-      filas: vs.flatMap(v => (v.costos || []).map(k => [v.fecha, v.cliente, v.concepto, k.concepto, pesos(k.montoC)])),
+      columnas: [{ titulo: 'Fecha', tipo: 'fecha', ancho: 12 }, { titulo: 'Cliente o proyecto', ancho: 24 }, { titulo: 'Venta', ancho: 28 }, { titulo: 'Costo', ancho: 28 }, { titulo: 'Monto', tipo: 'dinero' }, { titulo: 'Se debe a', ancho: 22 }],
+      filas: vs.flatMap(v => (v.costos || []).map(k => [v.fecha, v.cliente, v.concepto, k.concepto, pesos(k.montoC), k.debeA || ''])),
     });
   }
 

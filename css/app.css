@@ -419,3 +419,12 @@ details.pagadas summary { cursor: pointer; color: var(--tenue); font-weight: 600
 .chip .btn-icono.mini { min-width: 28px; min-height: 28px; padding: 0; margin-right: -8px; font-size: 13px; }
 .moneda-inicial { align-items: flex-end; flex-wrap: nowrap; }
 .moneda-inicial .campo { flex: 1; min-width: 0; }
+/* v2.4 — Costos que se deben */
+.costo-bloque { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--borde); }
+.costo-pago { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.costo-pago input { flex: 1; min-width: 140px; }
+.pendiente-nota.rojo { background: color-mix(in srgb, var(--rojo) 12%, transparent); color: var(--rojo); }
+.estado-venta { display: flex; flex-direction: column; gap: 8px; background: var(--tarjeta); border-radius: 14px; padding: 10px 12px; border: 1px solid var(--borde); }
+.estado-venta .fila-resumen { align-items: center; }
+.etiquetas-pend { display: flex; gap: 6px; flex-wrap: wrap; }
+.etiqueta-pend.debes { color: var(--rojo); background: color-mix(in srgb, var(--rojo) 12%, transparent); }

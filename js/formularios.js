@@ -3,7 +3,7 @@ import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, campoDine
 import { estado, guardarConDeshacer, ajuste, fijarAjuste, categoria, alCambiar } from './estado.js';
 import { aCentavos, fmt, aTextoMonto, conMiles, hoy, uid, fechaAmigable, fechaCorta, diasEntre, sumarMesesAFecha } from './dinero.js';
 import {
-  BOLSAS, frecuencias, estadoTarjeta, movimientosDeVenta, deudaDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
+  BOLSAS, frecuencias, estadoTarjeta, movimientosDeVenta, deudaDeVenta, deudasDeCostos, pendientesDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
   agruparPorPersona, clavePersona, repartirPago, enVista, esYoDebo, estadoPlazos, FRECUENCIAS, partesIguales, dividirGasto,
 } from './calc.js';
 import { MONEDAS, infoMoneda, monedaBase, esBase, simbolo, textoTasa } from './monedas.js';
@@ -453,19 +453,24 @@ function formVenta(v, cerrar) {
   total.input.addEventListener('input', () => { if (!cobradoTocado) cobrado.input.value = total.input.value; calcular(); });
   cobrado.input.addEventListener('input', () => { cobradoTocado = true; calcular(); });
 
-  const costos = (v?.costos ?? []).map(k => ({ concepto: k.concepto, texto: aTextoMonto(k.montoC) }));
+  const costos = (v?.costos ?? []).map(k => ({ concepto: k.concepto, texto: aTextoMonto(k.montoC), debe: !!k.debeA, debeA: k.debeA ?? '' }));
   const listaCostos = h('div', { class: 'costos' });
   function pintarCostos() {
     listaCostos.replaceChildren(
       ...costos.map((k, i) => {
         const c = h('input', { type: 'text', value: k.concepto, placeholder: 'Concepto (ej. impresión)', maxlength: 60, onInput: e => { k.concepto = e.target.value; } });
         const m = campoDinero(k.texto, { onInput: e => { k.texto = e.target.value; calcular(); } });
-        return h('div', { class: 'costo-fila' }, c, m.nodo,
-          h('button', { type: 'button', class: 'btn-icono', 'aria-label': 'Quitar costo', onClick: () => { costos.splice(i, 1); pintarCostos(); calcular(); } }, '✕'));
+        const quien = h('input', { type: 'text', value: k.debeA, placeholder: '¿A quién? (proveedor)', list: 'dl-personas', maxlength: 60, autocapitalize: 'words', onInput: e => { k.debeA = e.target.value; calcular(); } });
+        return h('div', { class: 'costo-bloque' },
+          h('div', { class: 'costo-fila' }, c, m.nodo,
+            h('button', { type: 'button', class: 'btn-icono', 'aria-label': 'Quitar costo', onClick: () => { costos.splice(i, 1); pintarCostos(); calcular(); } }, '✕')),
+          h('div', { class: 'costo-pago' },
+            segmentos([['pagado', '✅ Ya lo pagué'], ['debo', '🧾 Lo debo']], k.debe ? 'debo' : 'pagado', x => { k.debe = x === 'debo'; pintarCostos(); calcular(); if (k.debe) setTimeout(() => quien.focus(), 50); }, 'mini'),
+            k.debe && quien));
       }),
       h('button', {
         type: 'button', class: 'btn-texto agregar',
-        onClick: () => { costos.push({ concepto: '', texto: '' }); pintarCostos(); listaCostos.querySelectorAll('.costo-fila input')[costos.length * 2 - 2]?.focus(); },
+        onClick: () => { costos.push({ concepto: '', texto: '', debe: false, debeA: '' }); pintarCostos(); listaCostos.querySelectorAll('.costo-fila')[costos.length - 1]?.querySelector('input')?.focus(); },
       }, '＋ Agregar un costo'));
   }
 
@@ -476,6 +481,8 @@ function formVenta(v, cerrar) {
     const cs = costos.reduce((s, k) => s + num(k.texto), 0);
     const pend = t - (cobrado.input.value.trim() === '' ? 0 : num(cobrado.input.value));
     const limpio = t - cs;
+    const deber = new Map();
+    for (const k of costos) if (k.debe && num(k.texto) > 0) { const p = (k.debeA || '').trim() || 'alguien'; deber.set(p, (deber.get(p) || 0) + num(k.texto)); }
     llenar(resumen,
       fila('Cobras', fmt(t)),
       fila('Te cuesta', cs ? '−' + fmt(cs) : fmt(0)),
@@ -483,8 +490,23 @@ function formVenta(v, cerrar) {
       fila('Te queda limpio', fmt(limpio), `fuerte ${limpio >= 0 ? 'pos' : 'neg'}`),
       t > 0 && h('small', { class: 'tenue' }, `De cada $100 que cobras te quedan $${Math.round((limpio / t) * 100)}`),
       pend > 0 && h('div', { class: 'pendiente-nota' }, `Te quedan a deber ${fmt(pend)}: se anotará en «Me deben».`),
-      pend < 0 && h('div', { class: 'pendiente-nota error' }, 'Lo cobrado es mayor que el total.'));
+      pend < 0 && h('div', { class: 'pendiente-nota error' }, 'Lo cobrado es mayor que el total.'),
+      [...deber].map(([p, c]) => h('div', { class: 'pendiente-nota rojo' }, `Le deberás ${fmt(c)} a ${p}: se anota en «Yo debo». Le abonas desde aquí, desde Deudas o al cobrar.`)));
   }
+
+  // Al editar: lo que falta cobrar y lo que debes a proveedores, con sus botones.
+  const estadoV = h('div', { class: 'estado-venta' });
+  function pintarEstado() {
+    if (!ed) return;
+    const p = pendientesDeVenta(v, estado.deudas, estado.movimientos);
+    const filaE = (texto, clase, boton, accion) => h('div', { class: 'fila-resumen' }, h('span', { class: clase }, texto), h('button', { type: 'button', class: 'btn chico', onClick: accion }, boton));
+    llenar(estadoV,
+      p.teDeben > 0 && filaE(`${v.cliente} te debe ${fmt(p.teDeben)}`, 'azul', 'Cobrar', () => abrirAbono(p.cliente, false)),
+      p.proveedores.filter(x => x.e.pendiente > 0).map(x => filaE(`Debes ${fmt(x.e.pendiente)} a ${x.d.persona}`, 'neg', 'Abonar', () => abrirAbono(x.d, false))),
+      p.proveedores.some(x => x.e.pendiente === 0) && h('small', { class: 'tenue' }, `✅ Ya pagaste a ${p.proveedores.filter(x => x.e.pendiente === 0).map(x => x.d.persona).join(', ')}`));
+    estadoV.hidden = !estadoV.childElementCount;
+  }
+  if (ed) { const quitar = alCambiar(() => { if (estadoV.isConnected) pintarEstado(); else quitar(); }); }
 
   const rapidos = h('div', { class: 'rapidos' },
     h('button', { type: 'button', class: 'chip', onClick: () => { cobrado.input.value = total.input.value; cobradoTocado = true; calcular(); } }, 'Todo'),
@@ -502,9 +524,10 @@ function formVenta(v, cerrar) {
       if (!k.concepto.trim() && !k.texto.trim()) continue;
       const m = aCentavos(k.texto);
       if (!(m > 0)) return aviso(`Revisa el monto del costo «${k.concepto.trim() || 'sin nombre'}».`);
-      cs.push({ concepto: k.concepto.trim() || 'Costo', montoC: m });
+      if (k.debe && !(k.debeA || '').trim()) return aviso(`¿A quién le debes «${k.concepto.trim() || 'el costo'}»?`);
+      cs.push({ concepto: k.concepto.trim() || 'Costo', montoC: m, ...(k.debe ? { debeA: k.debeA.trim() } : {}) });
     }
-    if (!cuenta && (cobradoC > 0 || cs.length)) return aviso('¿A qué cuenta entró el dinero?');
+    if (!cuenta && (cobradoC > 0 || cs.some(k => !k.debeA))) return aviso('¿A qué cuenta entró el dinero?');
     const { fotoId, ops } = opsFoto(foto);
     const venta = {
       ...(v || {}), id: v?.id ?? uid(), fecha, cliente: cliente.value.trim() || 'Cliente', concepto: concepto.value.trim(), tipoVenta,
@@ -520,22 +543,33 @@ function formVenta(v, cerrar) {
       const e = estadoDeuda(previa, estado.movimientos);
       ops.push(e.abonos.length ? { tienda: 'deudas', poner: { ...previa, montoC: e.abonado } } : { tienda: 'deudas', borrar: previa.id });
     }
+    // Lo que debes a proveedores por esta venta (uno por proveedor). Si un proveedor ya no está, se conserva solo lo que ya le pagaste.
+    const previasProv = estado.deudas.filter(d => d.ventaId === venta.id && esYoDebo(d));
+    const nuevasProv = deudasDeCostos(venta, previasProv);
+    for (const d of nuevasProv) ops.push({ tienda: 'deudas', poner: d });
+    for (const d of previasProv.filter(x => !nuevasProv.some(n => n.id === x.id))) {
+      const e = estadoDeuda(d, estado.movimientos);
+      ops.push(e.abonos.length ? { tienda: 'deudas', poner: { ...d, montoC: e.abonado } } : { tienda: 'deudas', borrar: d.id });
+    }
     const deshacer = await guardarConDeshacer(ops);
     if (cuenta) fijarAjuste('ultimaCuentaVenta', cuenta);
     cerrar();
     vibrar(15);
     aviso(ed ? 'Venta actualizada' : `Venta guardada: te quedan ${fmt(totalC - cs.reduce((s, k) => s + k.montoC, 0))} limpios`, { accion: 'Deshacer', alAccion: deshacer });
+    const cobroNuevo = cobradoC - (v?.cobradoC ?? 0);
+    if (cobroNuevo > 0 && nuevasProv.length) setTimeout(() => ofrecerAbonoProveedores([venta.id], cobroNuevo), 450);
   }
 
   async function borrar() {
-    const deuda = estado.deudas.find(d => d.ventaId === v.id);
-    const abonos = deuda ? estadoDeuda(deuda, estado.movimientos).abonos : [];
-    const extra = [deuda && 'lo que te deben', abonos.length && `${abonos.length} pago(s) que ya registraste`].filter(Boolean);
+    const deudasV = estado.deudas.filter(d => d.ventaId === v.id);
+    const ids = new Set(deudasV.map(d => d.id));
+    const abonos = deudasV.flatMap(d => estadoDeuda(d, estado.movimientos).abonos);
+    const extra = [deudasV.some(d => !esYoDebo(d)) && 'lo que te deben', deudasV.some(esYoDebo) && 'lo que debes a proveedores', abonos.length && `${abonos.length} pago(s) que ya registraste`].filter(Boolean);
     const ok = await confirmar('¿Borrar esta venta?', `Se borran también sus costos${extra.length ? ', ' + extra.join(' y ') : ''}. Puedes deshacerlo justo después.`, { si: 'Borrar venta', peligro: true });
     if (!ok) return;
     const ops = [{ tienda: 'ventas', borrar: v.id },
-      ...estado.movimientos.filter(m => m.ventaId === v.id || (deuda && m.deudaId === deuda.id)).map(m => ({ tienda: 'movimientos', borrar: m.id }))];
-    if (deuda) ops.push({ tienda: 'deudas', borrar: deuda.id });
+      ...estado.movimientos.filter(m => m.ventaId === v.id || ids.has(m.deudaId)).map(m => ({ tienda: 'movimientos', borrar: m.id }))];
+    for (const d of deudasV) ops.push({ tienda: 'deudas', borrar: d.id });
     if (v.fotoId) ops.push({ tienda: 'fotos', borrar: v.fotoId });
     const deshacer = await guardarConDeshacer(ops);
     cerrar();
@@ -544,14 +578,16 @@ function formVenta(v, cerrar) {
 
   pintarCostos();
   calcular();
+  pintarEstado();
   return h('div', { class: 'form' },
     datalistPersonas('dl-personas'),
+    ed && estadoV,
     campo('Cliente o proyecto', cliente),
     campo('¿Qué vendiste?', concepto),
     segmentos([['servicio', '🛠️ Servicio'], ['reventa', '📦 Reventa']], tipoVenta, x => { tipoVenta = x; }),
     campo('Total que cobras', total.nodo),
     campo('¿Cuánto te pagaron ya?', h('div', null, cobrado.nodo, rapidos)),
-    h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'Lo que pagas por esta venta'), h('small', null, 'Material, traslados, impresión, pagos a otros… Se descuentan para saber cuánto te queda.'), listaCostos),
+    h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'Lo que pagas por esta venta'), h('small', null, 'Material, traslados, impresión, pagos a otros… Se descuentan para saber cuánto te queda. Si aún no lo pagas, marca «Lo debo».'), listaCostos),
     resumen,
     selBolsa(bolsa, x => { bolsa = x; cuenta = cuentaInicial(bolsa, 'ultimaCuentaVenta'); selCuentaV.cambiarBolsa(bolsa, cuenta); }),
     selCuentaV,
@@ -563,8 +599,8 @@ function formVenta(v, cerrar) {
 
 // ---------- Deudas: «Me deben» y «Yo debo» ----------
 
-const ORIGEN = { venta: 'Venta', prestamo: 'Préstamo', otro: null, dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado' };
-const ICONO_ORIGEN = { venta: '🏷️', prestamo: '🤝', otro: '🧾', dividido: '➗', prestado: '💵', fiado: '🧾' };
+const ORIGEN = { venta: 'Venta', prestamo: 'Préstamo', otro: null, dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado', costo: 'Costo de una venta' };
+const ICONO_ORIGEN = { venta: '🏷️', prestamo: '🤝', otro: '🧾', dividido: '➗', prestado: '💵', fiado: '🧾', costo: '🏷️' };
 const conOriginal = d => (d.original ? ` (${fmt(d.original.montoC, { moneda: d.original.moneda })})` : '');
 
 function formDeuda(d, cerrar, opciones = {}) {
@@ -784,7 +820,7 @@ export function abrirPersona(clave, dir = 'me-deben') {
 }
 
 /** Hoja para registrar un pago (de una deuda o de varias de la misma persona). */
-function hojaPago({ yo, persona, bolsa = 'personal', pendiente, sugerido, nota, alRegistrar }) {
+function hojaPago({ yo, persona, bolsa = 'personal', pendiente, sugerido, nota, alRegistrar, despues = null }) {
   let cuenta = cuentaInicial(bolsa);
   let fecha = hoy();
   const monto = campoDinero(sugerido ? aTextoMonto(sugerido) : '');
@@ -798,6 +834,7 @@ function hojaPago({ yo, persona, bolsa = 'personal', pendiente, sugerido, nota, 
       cerrar();
       vibrar(20);
       aviso(montoC === pendiente ? (yo ? `🎉 Ya le pagaste todo a ${persona}` : `🎉 ${persona} ya te pagó todo`) : `Pago de ${fmt(montoC)} registrado`, { accion: 'Deshacer', alAccion: deshacer });
+      if (despues) setTimeout(() => despues(montoC), 450);
     }
     return h('div', { class: 'form' },
       h('h2', { class: 'titulo-hoja' }, sugerido === pendiente ? (yo ? `Le pagaste todo a ${persona}` : `${persona} te pagó todo`) : yo ? `¿Cuánto le diste a ${persona}?` : `¿Cuánto te dio ${persona}?`),
@@ -810,6 +847,7 @@ function hojaPago({ yo, persona, bolsa = 'personal', pendiente, sugerido, nota, 
 }
 
 function notaPago(d) {
+  if (esYoDebo(d) && d.origen === 'costo') return 'Ya contó como costo de la venta: pagarle no es otro gasto.';
   if (esYoDebo(d)) return d.origen === 'fiado' ? `Cuenta como gasto de «${categoria(d.categoriaId)?.nombre ?? 'Otros'}» el mes en que pagas.` : 'Devolver un préstamo no cuenta como gasto.';
   return ['prestamo', 'dividido'].includes(d.origen) ? 'Como fue un préstamo, este dinero regresa a tu cuenta pero no cuenta como ingreso.' : null;
 }
@@ -822,16 +860,39 @@ function abrirAbonoPersona(clave, dir, completo) {
     yo: dir === 'yo-debo', persona: g.persona, bolsa: g.pendientes[0].d.bolsa, pendiente: g.pendiente, sugerido: completo ? g.pendiente : null,
     nota: !completo && g.pendientes.length > 1 ? 'Como son varias cosas, el pago se abona primero a la más antigua.' : notaPago(g.pendientes[0].d),
     alRegistrar: (montoC, cuenta, fecha) => repartirPago(g.pendientes, montoC).map(x => ({ tienda: 'movimientos', poner: movimientoAbono(x.deuda, { id: uid(), montoC: x.montoC, cuenta, fecha }) })),
+    // Si un cliente te paga ventas con costos que debes, ofrece abonarle al proveedor.
+    despues: dir === 'me-deben' ? montoC => ofrecerAbonoProveedores([...new Set(g.pendientes.map(x => x.d.ventaId).filter(Boolean))], montoC) : null,
   });
 }
 
-function abrirAbono(d, completo) {
+function abrirAbono(d, completo, { sugerido = null } = {}) {
   const e = estadoDeuda(d, estado.movimientos);
   const ep = estadoPlazos(d, e);
   hojaPago({
-    yo: esYoDebo(d), persona: d.persona, bolsa: d.bolsa, pendiente: e.pendiente, sugerido: completo ? e.pendiente : ep?.siguiente?.montoC ?? null, nota: notaPago(d),
+    yo: esYoDebo(d), persona: d.persona, bolsa: d.bolsa, pendiente: e.pendiente, sugerido: completo ? e.pendiente : sugerido ?? ep?.siguiente?.montoC ?? null, nota: notaPago(d),
     alRegistrar: (montoC, cuenta, fecha) => [{ tienda: 'movimientos', poner: movimientoAbono(d, { id: uid(), montoC, cuenta, fecha }) }],
+    despues: !esYoDebo(d) && d.ventaId ? montoC => ofrecerAbonoProveedores([d.ventaId], montoC) : null,
   });
+}
+
+/** Después de cobrar una venta: si debes costos de esa venta, ofrece abonarle al proveedor con lo que te pagaron. */
+async function ofrecerAbonoProveedores(ventaIds, montoCobrado) {
+  const pend = ventaIds.flatMap(id => {
+    const v = estado.ventas.find(x => x.id === id);
+    return v ? pendientesDeVenta(v, estado.deudas, estado.movimientos).proveedores.filter(x => x.e.pendiente > 0) : [];
+  });
+  if (!pend.length) return;
+  const total = pend.reduce((t, x) => t + x.e.pendiente, 0);
+  const nombres = nombresJuntos([...new Set(pend.map(x => x.d.persona))]);
+  const ok = await confirmar(`¿Le abonas a ${nombres}?`, `Te pagaron ${fmt(montoCobrado)}. Por esta venta debes ${fmt(total)}.`, { si: 'Sí, abonar', no: 'Después' });
+  if (!ok) return;
+  if (pend.length === 1) return abrirAbono(pend[0].d, false, { sugerido: Math.min(montoCobrado, pend[0].e.pendiente) });
+  abrirHoja(cerrar => h('div', { class: 'form' },
+    barraHoja('¿A quién le abonas?', cerrar),
+    h('div', { class: 'lista grupo' }, pend.map(x => h('button', { class: 'fila-mov', onClick: () => { cerrar(); abrirAbono(x.d, false, { sugerido: Math.min(montoCobrado, x.e.pendiente) }); } },
+      h('span', { class: 'icono-cat' }, '🧾'),
+      h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, x.d.persona), h('span', { class: 'fila-sub' }, x.d.concepto)),
+      h('span', { class: 'fila-monto neg' }, fmt(x.e.pendiente)))))));
 }
 
 // ---------- Cambio de moneda ----------
