@@ -174,3 +174,33 @@ test('moneda principal distinta: los dólares son la base', () => {
     fijarMonedaBase('MXN');
   }
 });
+
+test('v2.1: varias cuentas por bolsa y tarjetas de crédito', async () => {
+  const { cuentasIniciales, saldoVista, estadoTarjeta, pagosTarjetas } = await import('../js/calc.js');
+  const cuentas = [...cuentasIniciales(), { id: 'personal|oro', cuenta: 'oro', bolsa: 'personal', nombre: 'Oro', tipo: 'credito', limiteC: 3000000, diaCorte: 5, diaPago: 25 },
+    { id: 'negocio|b2', cuenta: 'b2', bolsa: 'negocio', nombre: 'Banco 2', tipo: 'debito' }];
+  const movs = [
+    mov({ tipo: 'ajuste', montoC: 1000000, cuenta: 'banco', fecha: '2026-11-01' }),
+    mov({ tipo: 'gasto', montoC: 500000, cuenta: 'oro', categoriaId: 'ropa', fecha: '2026-11-20' }), // antes del corte del 5 dic
+    mov({ tipo: 'gasto', montoC: 120000, cuenta: 'oro', categoriaId: 'comida', fecha: '2026-12-07' }), // después del corte
+    mov({ tipo: 'transferencia', montoC: 200000, cuenta: 'banco', bolsa: 'personal', cuentaDestino: 'oro', bolsaDestino: 'personal', fecha: '2026-12-08' }), // pago parcial
+    mov({ tipo: 'ingreso', montoC: 300000, cuenta: 'b2', bolsa: 'negocio', categoriaId: 'honorarios', fecha: '2026-12-01' }),
+  ];
+  const s = saldos(movs);
+  assert.equal(s.personal.oro, -420000);
+  assert.equal(s.negocio.b2, 300000);
+  const v = saldoVista(s, 'todo', cuentas);
+  assert.equal(v.total, 800000 + 300000); // efectivo + débito; la tarjeta va aparte
+  assert.equal(v.deudaTarjetas, 420000);
+  assert.equal(resumenMes(movs, '2026-12').gastos, 120000); // pagar la tarjeta no es gasto
+  const e = estadoTarjeta(cuentas[4], movs, '2026-12-10');
+  assert.equal(e.deuda, 420000);
+  assert.equal(e.disponible, 2580000);
+  assert.deepEqual(e.pago, { fecha: '2026-12-25', corte: '2026-12-05', deudaAlCorte: 500000, paraNoIntereses: 300000, dias: 15 });
+  assert.equal(pagosTarjetas(cuentas, movs, '2026-12-10').length, 0); // faltan más de 7 días
+  assert.equal(pagosTarjetas(cuentas, movs, '2026-12-20')[0].e.pago.paraNoIntereses, 300000);
+  // Si el día de pago es antes del de corte (corte 20, pago 10), el corte es el del mes anterior.
+  const e2 = estadoTarjeta({ ...cuentas[4], diaCorte: 20, diaPago: 10 }, movs, '2026-12-01');
+  assert.equal(e2.pago.corte, '2026-11-20');
+  assert.equal(e2.pago.fecha, '2026-12-10');
+});

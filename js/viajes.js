@@ -2,7 +2,8 @@
 import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, campo, campoDinero, vacio } from './ui.js';
 import { estado, guardar, guardarConDeshacer, categoria, alCambiar, fijarAjuste } from './estado.js';
 import { fmt, aCentavos, aTextoMonto, hoy, uid, fechaCorta, diasEntre, sumarDias } from './dinero.js';
-import { resumenViaje, CUENTAS, BOLSAS, CAT_TIPO_CAMBIO } from './calc.js';
+import { resumenViaje, BOLSAS, CAT_TIPO_CAMBIO } from './calc.js';
+import { nombreCuenta } from './cuentas.js';
 import { listaTenencias } from './divisas.js';
 import { infoMoneda, monedaBase } from './monedas.js';
 import { valuacion, viajeActual, tieneNegocio } from './modulos.js';
@@ -67,7 +68,7 @@ export function tarjetaDivisas() {
     h('div', { class: 'titulo-seccion' }, h('h2', null, '💱 Tus divisas'), h('button', { class: 'btn-texto', onClick: () => abrirCaptura('cambio') }, 'Cambiar')),
     h('div', { class: 'lista' }, ten.map(t => h('div', { class: 'fila-divisa' },
       h('span', null, `${infoMoneda(t.moneda).bandera} `, h('strong', null, fmt(t.qty, { moneda: t.moneda }))),
-      h('span', { class: 'tenue' }, [CUENTAS[t.cuenta]?.nombre, tieneNegocio() && BOLSAS[t.bolsa]?.nombre].filter(Boolean).join(' · ')),
+      h('span', { class: 'tenue' }, [nombreCuenta(t.bolsa, t.cuenta), tieneNegocio() && BOLSAS[t.bolsa]?.nombre].filter(Boolean).join(' · ')),
       h('span', { class: 'tenue' }, `≈ ${fmt(t.costo)}`)))),
     h('small', { class: 'tenue' }, 'Valen lo que te costaron. No se suman a tus saldos en ' + monedaBase() + '.'));
 }

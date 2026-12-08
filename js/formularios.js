@@ -3,7 +3,7 @@ import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, campoDine
 import { estado, guardarConDeshacer, ajuste, fijarAjuste, categoria, alCambiar } from './estado.js';
 import { aCentavos, fmt, aTextoMonto, conMiles, hoy, uid, fechaAmigable, fechaCorta, diasEntre, sumarMesesAFecha } from './dinero.js';
 import {
-  CUENTAS, BOLSAS, frecuencias, movimientosDeVenta, deudaDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
+  BOLSAS, frecuencias, estadoTarjeta, movimientosDeVenta, deudaDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
   agruparPorPersona, clavePersona, repartirPago, enVista, esYoDebo, estadoPlazos, FRECUENCIAS, partesIguales, dividirGasto,
 } from './calc.js';
 import { MONEDAS, infoMoneda, monedaBase, esBase, simbolo, textoTasa } from './monedas.js';
@@ -12,10 +12,13 @@ import { tieneNegocio, usaDeudas, usaViajes, vistaActual, viajeActual, valuacion
 import { prepararFoto, urlDeFoto } from './foto.js';
 import { obtener } from './db.js';
 import { barraProgreso } from './graficas.js';
+import { cuentasDe, cuentaInicial, selectorCuenta, nombreCuenta, infoCuenta } from './cuentas.js';
 
 const TITULOS_EDITAR = { gasto: 'Editar gasto', ingreso: 'Editar ingreso', venta: 'Editar venta', deuda: 'Editar deuda', mover: 'Editar movimiento', cambio: 'Editar cambio' };
 const OPC_BOLSA = [['personal', '🙂 Personal'], ['negocio', '💼 Negocio']];
-const OPC_CUENTA = [['efectivo', '💵 Efectivo'], ['banco', '🏦 Banco']];
+const SIN_CREDITO = { tipos: ['efectivo', 'debito'] };
+/** La única cuenta de ese tipo en la bolsa (si hay varias, ninguna: se pregunta). */
+const unica = (bolsa, tipo) => { const l = cuentasDe(bolsa, { tipos: [tipo] }); return l.length === 1 ? l[0].cuenta : null; };
 
 function tiposCaptura() {
   return [['gasto', 'Gasto'], ['ingreso', 'Ingreso'], tieneNegocio() && ['venta', 'Venta'], usaDeudas() && ['deuda', 'Deuda'],
@@ -113,7 +116,7 @@ export function abrirCaptura(tipo = 'gasto', existente = null, opciones = {}) {
     const cont = h('div', { class: 'captura' });
     const pintar = t => { cont.dataset.tipo = t; cuerpo.replaceChildren(FORMULARIOS[t](existente, cerrar, t === tipo ? opciones : {})); };
     const tipos = tiposCaptura();
-    cont.append(
+    llenar(cont,
       h('div', { class: 'barra-hoja' },
         h('button', { class: 'btn-texto', onClick: cerrar }, 'Cerrar'),
         h('h2', null, existente ? TITULOS_EDITAR[tipo] : opciones.titulo ?? 'Registrar'),
@@ -156,9 +159,10 @@ function formRapido(tipo) {
     }
     let texto = ed ? aTextoMonto(conTarjeta ? existente.original.montoC : existente.montoC) : '';
     let bolsa = bolsaInicial(existente?.bolsa ?? opciones.bolsa ?? ajuste('ultimaBolsa', 'personal'));
-    let cuenta = existente?.cuenta ?? ajuste('ultimaCuenta', 'efectivo');
-    let pago = conTarjeta ? 'tarjeta' : existente && !esBase(existente.moneda) ? existente.cuenta : ajuste('ultimoPagoDivisa', 'efectivo');
-    if (tipo === 'ingreso' && pago === 'tarjeta') pago = 'efectivo';
+    let cuenta = ed ? existente.cuenta : cuentaInicial(bolsa);
+    // En moneda extranjera: 'div:<cuenta>' = pagas con la divisa que tienes ahí; 'tar:<cuenta>' = te cobran en moneda principal a esa cuenta.
+    let pago = conTarjeta ? `tar:${existente.cuenta}` : ed && !esBase(existente.moneda) ? `div:${existente.cuenta}` : null;
+    const esTarjeta = () => !!pago?.startsWith('tar:');
     let fecha = existente?.fecha ?? hoy();
     let categoriaId = existente?.categoriaId ?? null;
     let viajeId = ed ? existente.viajeId ?? null : opciones.viajeId ?? (tipo === 'gasto' ? viaje?.id ?? null : null);
@@ -185,7 +189,7 @@ function formRapido(tipo) {
     function pintarMonto() {
       monto.textContent = simbolo(moneda || undefined) + conMiles(texto || '0');
       const c = aCentavos(texto || '0');
-      guardarBtn.disabled = !(c > 0 && categoriaId);
+      guardarBtn.disabled = !(c > 0 && categoriaId && cuentaElegida());
       // Equivalencia en moneda principal y, si hace falta, el cobro de la tarjeta o el tipo de cambio.
       // La estructura solo se rehace si cambia el caso; así los campos no pierden el cursor al escribir.
       if (!extranjera()) { claveLinea = ''; llenar(lineaDivisa); return; }
@@ -193,14 +197,14 @@ function formRapido(tipo) {
       const manual = aCentavos(tasaManual.input.value) / 100;
       const usar = t || (manual > 0 ? manual : 0);
       const equiv = usar && c > 0 ? `≈ ${fmt(Math.round(c * usar))}` : '';
-      const clave = `${pago === 'tarjeta'}|${t > 0}|${moneda}`;
+      const clave = `${esTarjeta()}|${t > 0}|${moneda}`;
       if (clave !== claveLinea) {
         claveLinea = clave;
-        if (pago === 'tarjeta') llenar(lineaDivisa, h('label', { class: 'tasa-manual' }, h('small', null, `Te cobraron (${monedaBase()})`), cobrado.nodo), txtLinea,
+        if (esTarjeta()) llenar(lineaDivisa, h('label', { class: 'tasa-manual' }, h('small', null, `Te cobraron (${monedaBase()})`), cobrado.nodo), txtLinea,
           !t && h('label', { class: 'tasa-manual', id: 'tasa-tarjeta' }, h('small', { class: 'tenue' }, `O a cuánto está: 1 ${moneda} =`), tasaManual.nodo));
         else llenar(lineaDivisa, t ? txtLinea : h('label', { class: 'tasa-manual' }, h('small', { class: 'tenue' }, `Sin cambio registrado. 1 ${moneda} =`), tasaManual.nodo), !t && txtLinea);
       }
-      if (pago === 'tarjeta') {
+      if (esTarjeta()) {
         const real = aCentavos(cobrado.input.value) > 0;
         txtLinea.textContent = real ? '' : usar ? `Si aún no lo sabes, se estima ${equiv}; luego lo corriges.` : '';
         const filaTasa = lineaDivisa.querySelector('#tasa-tarjeta');
@@ -228,21 +232,50 @@ function formRapido(tipo) {
     function pintarFilaDivisa() {
       const muestraMoneda = usaViajes() || extranjera();
       const v = viajeId ? viajeDe() : viaje;
-      const tenBanco = listaTenencias(valuacion()).some(x => x.moneda === moneda && x.cuenta === 'banco');
-      const opcPago = [['efectivo', `💵 ${moneda}`], (tenBanco || pago === 'banco') && ['banco', `🏦 ${moneda}`], tipo === 'gasto' && ['tarjeta', '💳 Tarjeta']].filter(Boolean);
       llenar(filaDivisa,
+        nodoBolsa,
+        nodoFecha,
         muestraMoneda && selectMoneda(moneda, x => { moneda = x; if (x && !esBase(x) && tipo === 'gasto') fijarAjuste('ultimaMonedaViaje', x); pintarFilaDivisa(); pintarCuenta(); pintarMonto(); }, sugeridas([moneda])),
-        extranjera() && segmentos(opcPago, pago, x => { pago = x; pintarMonto(); }, 'mini'),
         v && h('button', { type: 'button', class: `chip chip-viaje ${viajeId ? 'activo-chip' : ''}`, onClick: () => { viajeId = viajeId ? null : v.id; pintarFilaDivisa(); } },
           viajeId ? `${v.emoji || '✈️'} ${v.nombre}` : `${v.emoji || '✈️'} Fuera del viaje`),
         tipo === 'gasto' && !ed && usaDeudas() && h('button', { type: 'button', class: `chip ${division.personas.length ? 'activo-chip' : ''}`, onClick: abrirDivision },
-          division.personas.length ? `➗ Con ${division.personas.length}` : '➗ Dividir'));
-      filaDivisa.hidden = !filaDivisa.childElementCount;
+          division.personas.length ? `➗ Con ${division.personas.length}` : '➗ Dividir'),
+        nodoFoto,
+        chipNota);
     }
-    const selCuenta = h('span');
+    // ---- ¿De qué cuenta sale? (o a cuál entra). Max pidió que siempre pregunte, salvo que se active «recordar». ----
+    function opcionesPago() {
+      const tienen = new Set(listaTenencias(valuacion()).filter(x => x.moneda === moneda && x.bolsa === bolsa).map(x => x.cuenta));
+      const lista = cuentasDe(bolsa, { incluir: pago?.slice(4) });
+      const conDivisa = lista.filter(c => c.tipo === 'efectivo' || tienen.has(c.cuenta) || pago === `div:${c.cuenta}`)
+        .map(c => ({ valor: `div:${c.cuenta}`, etiqueta: `${c.icono} ${c.nombre} ${moneda}` }));
+      const conCargo = tipo === 'gasto' ? lista.filter(c => c.tipo !== 'efectivo').map(c => ({ valor: `tar:${c.cuenta}`, etiqueta: `💳 ${c.nombre}` })) : [];
+      return [...conDivisa, ...conCargo];
+    }
+    function pagoInicial(ops) {
+      if (ops.length === 1) return ops[0].valor;
+      const ult = ajuste('ultimoPagoDivisa', null);
+      return ajuste('recordarCuenta', false) && ops.some(o => o.valor === ult) ? ult : null;
+    }
+    const cuentaElegida = () => (extranjera() ? !!pago : !!cuenta);
+    const selCuenta = selectorCuenta(bolsa, cuenta, v => { if (extranjera()) pago = v; else cuenta = v; vibrar(); pintarMonto(); },
+      { etiqueta: tipo === 'gasto' ? 'Sale de' : 'Entra a' });
     function pintarCuenta() {
-      llenar(selCuenta, !extranjera() && segmentos([['efectivo', '💵'], ['banco', '🏦']], cuenta, v => { cuenta = v; }, 'mini'));
+      if (extranjera()) {
+        const ops = opcionesPago();
+        if (!ops.some(o => o.valor === pago)) pago = pagoInicial(ops);
+        selCuenta.cambiarOpciones(ops, pago);
+      } else {
+        if (cuenta && !cuentasDe(bolsa, { incluir: ed ? existente.cuenta : null }).some(c => c.cuenta === cuenta)) cuenta = cuentaInicial(bolsa);
+        selCuenta.cambiarOpciones(null, cuenta);
+      }
     }
+    const nodoBolsa = selBolsa(bolsa, v => {
+      bolsa = v; cuenta = cuentaInicial(bolsa); pago = null;
+      selCuenta.cambiarBolsa(bolsa, cuenta); pintarCuenta(); pintarCats(); pintarMonto();
+    });
+    const nodoFecha = chipFecha(fecha, v => { fecha = v; });
+    const nodoFoto = chipFoto(foto);
     function abrirDivision() {
       abrirHoja(cerrarD => {
         const cont = h('div', { class: 'form' });
@@ -296,6 +329,7 @@ function formRapido(tipo) {
       const montoC = aCentavos(texto || '0');
       if (!(montoC > 0)) return aviso('Escribe el monto.');
       if (!categoriaId) return aviso('Elige una categoría.');
+      if (!cuentaElegida()) return aviso(tipo === 'gasto' ? '¿De qué cuenta salió?' : '¿A qué cuenta entró?');
       const { moneda: _m, original: _o, estimado: _e, tasa: _t, viajeId: _v, ...previo } = existente || {};
       const m = { ...previo, id: existente?.id ?? uid(), tipo, fecha, categoriaId, bolsa, nota: nota.value.trim(), creado: existente?.creado ?? Date.now() };
       if (viajeId) m.viajeId = viajeId;
@@ -304,14 +338,15 @@ function formRapido(tipo) {
         Object.assign(m, { montoC, cuenta });
       } else {
         t = tasa() || aCentavos(tasaManual.input.value) / 100 || 0;
-        if (pago === 'tarjeta') {
+        if (esTarjeta()) {
           const real = aCentavos(cobrado.input.value);
-          if (real > 0) Object.assign(m, { montoC: real, cuenta: 'banco', original: { moneda, montoC } });
-          else if (t > 0) Object.assign(m, { montoC: Math.round(montoC * t), cuenta: 'banco', original: { moneda, montoC }, estimado: true });
+          const cargo = pago.slice(4);
+          if (real > 0) Object.assign(m, { montoC: real, cuenta: cargo, original: { moneda, montoC } });
+          else if (t > 0) Object.assign(m, { montoC: Math.round(montoC * t), cuenta: cargo, original: { moneda, montoC }, estimado: true });
           else return aviso('Escribe cuánto te cobró el banco o a cuánto está la moneda.');
         } else {
           if (!t) return aviso(`Escribe a cuánto está el ${moneda}.`);
-          Object.assign(m, { moneda, montoC, cuenta: pago });
+          Object.assign(m, { moneda, montoC, cuenta: pago.slice(4) });
           if (!tasa()) m.tasa = t;
         }
       }
@@ -334,7 +369,7 @@ function formRapido(tipo) {
       const deshacer = await guardarConDeshacer(ops);
       fijarAjuste('ultimaBolsa', bolsa);
       if (!extranjera()) fijarAjuste('ultimaCuenta', cuenta);
-      else if (tipo === 'gasto') fijarAjuste('ultimoPagoDivisa', pago);
+      else fijarAjuste('ultimoPagoDivisa', pago);
       cerrar();
       vibrar(15);
       aviso(msj, { accion: 'Deshacer', alAccion: deshacer });
@@ -360,12 +395,7 @@ function formRapido(tipo) {
     const cont = h('div', { class: 'form-rapido' },
       monto,
       lineaDivisa,
-      h('div', { class: 'chips' },
-        selBolsa(bolsa, v => { bolsa = v; pintarCats(); pintarMonto(); }),
-        selCuenta,
-        chipFecha(fecha, v => { fecha = v; }),
-        chipFoto(foto),
-        chipNota),
+      selCuenta,
       filaDivisa,
       grid,
       ed && existente.divididoCon?.length && h('small', { class: 'tenue centro' }, `Dividido con ${nombresJuntos(existente.divididoCon)}. Aquí solo está tu parte; lo de ellos está en Deudas.`),
@@ -404,8 +434,9 @@ function fila(etq, valor, clase = '') {
 function formVenta(v, cerrar) {
   const ed = !!v;
   let tipoVenta = v?.tipoVenta ?? 'servicio';
-  let cuenta = v?.cuenta ?? ajuste('ultimaCuentaVenta', 'banco');
-  let bolsa = v?.bolsa ?? 'negocio';
+  let bolsa = bolsaInicial(v?.bolsa ?? 'negocio');
+  let cuenta = v?.cuenta ?? cuentaInicial(bolsa, 'ultimaCuentaVenta');
+  const selCuentaV = selectorCuenta(bolsa, cuenta, x => { cuenta = x; }, { etiqueta: 'Entra a' });
   let fecha = v?.fecha ?? hoy();
   const foto = { id: v?.fotoId ?? null, nueva: null, quitada: false };
 
@@ -469,10 +500,11 @@ function formVenta(v, cerrar) {
       if (!(m > 0)) return aviso(`Revisa el monto del costo «${k.concepto.trim() || 'sin nombre'}».`);
       cs.push({ concepto: k.concepto.trim() || 'Costo', montoC: m });
     }
+    if (!cuenta && (cobradoC > 0 || cs.length)) return aviso('¿A qué cuenta entró el dinero?');
     const { fotoId, ops } = opsFoto(foto);
     const venta = {
       ...(v || {}), id: v?.id ?? uid(), fecha, cliente: cliente.value.trim() || 'Cliente', concepto: concepto.value.trim(), tipoVenta,
-      totalC, cobradoC, costos: cs, cuenta, bolsa, nota: nota.value.trim(), fotoId, creado: v?.creado ?? Date.now(),
+      totalC, cobradoC, costos: cs, cuenta: cuenta ?? 'efectivo', bolsa, nota: nota.value.trim(), fotoId, creado: v?.creado ?? Date.now(),
     };
     ops.push({ tienda: 'ventas', poner: venta });
     for (const m of estado.movimientos) if (m.ventaId === venta.id && m.origen === 'venta') ops.push({ tienda: 'movimientos', borrar: m.id });
@@ -485,7 +517,7 @@ function formVenta(v, cerrar) {
       ops.push(e.abonos.length ? { tienda: 'deudas', poner: { ...previa, montoC: e.abonado } } : { tienda: 'deudas', borrar: previa.id });
     }
     const deshacer = await guardarConDeshacer(ops);
-    fijarAjuste('ultimaCuentaVenta', cuenta);
+    if (cuenta) fijarAjuste('ultimaCuentaVenta', cuenta);
     cerrar();
     vibrar(15);
     aviso(ed ? 'Venta actualizada' : `Venta guardada: te quedan ${fmt(totalC - cs.reduce((s, k) => s + k.montoC, 0))} limpios`, { accion: 'Deshacer', alAccion: deshacer });
@@ -517,9 +549,8 @@ function formVenta(v, cerrar) {
     campo('¿Cuánto te pagaron ya?', h('div', null, cobrado.nodo, rapidos)),
     h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'Lo que pagas por esta venta'), h('small', null, 'Material, traslados, impresión, pagos a otros… Se descuentan para saber cuánto te queda.'), listaCostos),
     resumen,
-    h('div', { class: 'fila-controles' },
-      segmentos(OPC_BOLSA, bolsa, x => { bolsa = x; }, 'mini'),
-      segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; }, 'mini')),
+    selBolsa(bolsa, x => { bolsa = x; cuenta = cuentaInicial(bolsa, 'ultimaCuentaVenta'); selCuentaV.cambiarBolsa(bolsa, cuenta); }),
+    selCuentaV,
     h('div', { class: 'fila-controles' }, chipFecha(fecha, x => { fecha = x; }), chipFoto(foto)),
     campo('Nota', nota),
     h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: borrar }, 'Borrar'),
@@ -538,8 +569,8 @@ function formDeuda(d, cerrar, opciones = {}) {
   const origenInicial = x => (x === 'yo-debo' ? 'prestado' : opciones.persona ? 'otro' : 'prestamo');
   let origen = d?.origen ?? origenInicial(dir);
   const movPrestamo = d ? estado.movimientos.find(m => m.id === `${d.id}-p`) : null;
-  let cuenta = movPrestamo?.cuenta ?? ajuste('ultimaCuenta', 'efectivo');
   let bolsa = bolsaInicial(d?.bolsa ?? opciones.bolsa ?? 'personal');
+  let cuenta = movPrestamo?.cuenta ?? cuentaInicial(bolsa, 'ultimaCuenta', SIN_CREDITO);
   let fecha = d?.fecha ?? hoy();
   let categoriaId = d?.categoriaId ?? null;
   let conPlazos = !!d?.plazos;
@@ -584,7 +615,7 @@ function formDeuda(d, cerrar, opciones = {}) {
       d?.origen === 'dividido' ? h('p', { class: 'tenue' }, '➗ Viene de un gasto que dividiste.')
         : yo ? segmentos([['prestado', '💵 Me prestaron'], ['fiado', '🧾 Me fiaron / proveedor']], origen, x => { origen = x; pintar(); })
           : segmentos([['prestamo', '🤝 Le presté dinero'], ['otro', '🧾 Me debe por otra cosa']], origen, x => { origen = x; pintar(); }),
-      quiereCuenta && h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, yo ? '¿Dónde entró el dinero?' : '¿De dónde salió el dinero?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; })),
+      quiereCuenta && h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, yo ? '¿A qué cuenta entró el dinero?' : '¿De qué cuenta salió el dinero?'), selectorCuenta(bolsa, cuenta, x => { cuenta = x; }, SIN_CREDITO)),
       yo && origen === 'prestado' && h('small', { class: 'tenue' }, 'No cuenta como ingreso; cuando lo devuelvas, tampoco cuenta como gasto.'),
       yo && origen === 'fiado' && campo('¿De qué es?', selCat, 'Cada pago cuenta como gasto de esta categoría el mes en que pagas.'),
       yo && interruptor('Lo pago a plazos', conPlazos, v => { conPlazos = v; pintar(); }, 'Ej. 6 pagos mensuales'),
@@ -593,7 +624,7 @@ function formDeuda(d, cerrar, opciones = {}) {
         segmentos(Object.entries(FRECUENCIAS).map(([k, v]) => [k, v[0].toUpperCase() + v.slice(1)]), frecuencia, x => { frecuencia = x; }, 'mini'),
         h('div', { class: 'fila-controles' }, h('span', { class: 'etiqueta' }, 'Primer pago:'), chipFecha(primerPago, x => { primerPago = x; }, '🗓️ '))),
       yo && !conPlazos && campo('¿Para cuándo? (opcional)', vence, 'Te avisa en Inicio una semana antes.'),
-      h('div', { class: 'fila-controles' }, selBolsa(bolsa, x => { bolsa = x; pintar(); }), chipFecha(fecha, x => { fecha = x; })),
+      h('div', { class: 'fila-controles' }, selBolsa(bolsa, x => { bolsa = x; cuenta = cuentaInicial(bolsa, 'ultimaCuenta', SIN_CREDITO); pintar(); }), chipFecha(fecha, x => { fecha = x; })),
       !yo && h('p', { class: 'tenue' }, 'Para lo que te deben de una venta no uses esto: regístralo en «Venta» y pon cuánto te pagaron ya.'),
       h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: () => { cerrar(); borrarDeuda(d); } }, 'Borrar'),
         h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : 'Anotar')));
@@ -616,6 +647,7 @@ function formDeuda(d, cerrar, opciones = {}) {
     } else if (yo && vence.value) deuda.vence = vence.value;
     const ops = [{ tienda: 'deudas', poner: deuda }];
     const quierePrestamo = (!yo && origen === 'prestamo') || (yo && origen === 'prestado');
+    if (quierePrestamo && origen !== 'dividido' && !cuenta) return aviso(yo ? '¿A qué cuenta entró el dinero?' : '¿De qué cuenta salió el dinero?');
     if (origen !== 'dividido') {
       if (quierePrestamo) ops.push({ tienda: 'movimientos', poner: movimientoPrestamo(deuda, cuenta) });
       else if (movPrestamo) ops.push({ tienda: 'movimientos', borrar: movPrestamo.id });
@@ -688,7 +720,7 @@ export function abrirDeuda(id) {
         e.abonos.length
           ? h('div', { class: 'lista' }, [...e.abonos].reverse().map(a => h('div', { class: 'fila-mov estatica' },
             h('span', { class: 'icono-cat', style: { background: yo ? '#cf4f3322' : '#29A36A22' } }, t.icono),
-            h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, fechaAmigable(a.fecha)), h('span', { class: 'fila-sub' }, CUENTAS[a.cuenta]?.nombre)),
+            h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, fechaAmigable(a.fecha)), h('span', { class: 'fila-sub' }, nombreCuenta(a.bolsa ?? d.bolsa, a.cuenta))),
             h('span', { class: `fila-monto ${yo ? 'neg' : 'pos'}` }, t.signo + fmt(a.montoC)),
             h('button', { class: 'btn-icono', 'aria-label': 'Borrar pago', onClick: async () => { const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', borrar: a.id }]); aviso('Pago borrado', { accion: 'Deshacer', alAccion: deshacer }); } }, '✕'))))
           : h('p', { class: 'tenue centro' }, t.ninguno),
@@ -748,8 +780,8 @@ export function abrirPersona(clave, dir = 'me-deben') {
 }
 
 /** Hoja para registrar un pago (de una deuda o de varias de la misma persona). */
-function hojaPago({ yo, persona, pendiente, sugerido, nota, alRegistrar }) {
-  let cuenta = ajuste('ultimaCuenta', 'efectivo');
+function hojaPago({ yo, persona, bolsa = 'personal', pendiente, sugerido, nota, alRegistrar }) {
+  let cuenta = cuentaInicial(bolsa);
   let fecha = hoy();
   const monto = campoDinero(sugerido ? aTextoMonto(sugerido) : '');
   abrirHoja(cerrar => {
@@ -757,6 +789,7 @@ function hojaPago({ yo, persona, pendiente, sugerido, nota, alRegistrar }) {
       const montoC = aCentavos(monto.input.value);
       if (!(montoC > 0)) return aviso('Escribe cuánto.');
       if (montoC > pendiente) return aviso(`${yo ? 'Le debes' : 'Te debe'} ${fmt(pendiente)}; el pago no puede ser mayor.`);
+      if (!cuenta) return aviso(yo ? '¿De qué cuenta salió?' : '¿A qué cuenta entró?');
       const deshacer = await guardarConDeshacer(alRegistrar(montoC, cuenta, fecha));
       cerrar();
       vibrar(20);
@@ -765,7 +798,7 @@ function hojaPago({ yo, persona, pendiente, sugerido, nota, alRegistrar }) {
     return h('div', { class: 'form' },
       h('h2', { class: 'titulo-hoja' }, sugerido === pendiente ? (yo ? `Le pagaste todo a ${persona}` : `${persona} te pagó todo`) : yo ? `¿Cuánto le diste a ${persona}?` : `¿Cuánto te dio ${persona}?`),
       campo('Monto', monto.nodo, `${yo ? 'Le debes' : 'Te debe'} en total: ${fmt(pendiente)}`),
-      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, yo ? '¿De dónde salió el dinero?' : '¿Dónde lo recibiste?'), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; })),
+      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, yo ? '¿De qué cuenta salió?' : '¿A qué cuenta entró?'), selectorCuenta(bolsa, cuenta, x => { cuenta = x; })),
       h('div', { class: 'fila-controles' }, chipFecha(fecha, x => { fecha = x; })),
       nota && h('p', { class: 'tenue' }, nota),
       h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: alGuardar }, 'Registrar pago')));
@@ -782,7 +815,7 @@ function abrirAbonoPersona(clave, dir, completo) {
   const g = grupoPersona(clave, dir);
   if (!g || g.pendiente <= 0) return;
   hojaPago({
-    yo: dir === 'yo-debo', persona: g.persona, pendiente: g.pendiente, sugerido: completo ? g.pendiente : null,
+    yo: dir === 'yo-debo', persona: g.persona, bolsa: g.pendientes[0].d.bolsa, pendiente: g.pendiente, sugerido: completo ? g.pendiente : null,
     nota: !completo && g.pendientes.length > 1 ? 'Como son varias cosas, el pago se abona primero a la más antigua.' : notaPago(g.pendientes[0].d),
     alRegistrar: (montoC, cuenta, fecha) => repartirPago(g.pendientes, montoC).map(x => ({ tienda: 'movimientos', poner: movimientoAbono(x.deuda, { id: uid(), montoC: x.montoC, cuenta, fecha }) })),
   });
@@ -792,7 +825,7 @@ function abrirAbono(d, completo) {
   const e = estadoDeuda(d, estado.movimientos);
   const ep = estadoPlazos(d, e);
   hojaPago({
-    yo: esYoDebo(d), persona: d.persona, pendiente: e.pendiente, sugerido: completo ? e.pendiente : ep?.siguiente?.montoC ?? null, nota: notaPago(d),
+    yo: esYoDebo(d), persona: d.persona, bolsa: d.bolsa, pendiente: e.pendiente, sugerido: completo ? e.pendiente : ep?.siguiente?.montoC ?? null, nota: notaPago(d),
     alRegistrar: (montoC, cuenta, fecha) => [{ tienda: 'movimientos', poner: movimientoAbono(d, { id: uid(), montoC, cuenta, fecha }) }],
   });
 }
@@ -803,8 +836,9 @@ function formCambio(m, cerrar, opciones = {}) {
   const ed = !!m;
   const viaje = viajeActual();
   const divisaViaje = (viaje?.monedas || [])[0];
-  const de = { moneda: m?.moneda || '', bolsa: bolsaInicial(m?.bolsa ?? ajuste('ultimaBolsa', 'personal')), cuenta: m?.cuenta ?? 'banco' };
-  const a = { moneda: m?.monedaDestino ?? (divisaViaje || ajuste('ultimaDivisa', 'USD')), bolsa: m?.bolsaDestino ?? de.bolsa, cuenta: m?.cuentaDestino ?? 'efectivo' };
+  const b0 = bolsaInicial(m?.bolsa ?? ajuste('ultimaBolsa', 'personal'));
+  const de = { moneda: m?.moneda || '', bolsa: b0, cuenta: m?.cuenta ?? unica(b0, 'debito') };
+  const a = { moneda: m?.monedaDestino ?? (divisaViaje || ajuste('ultimaDivisa', 'USD')), bolsa: m?.bolsaDestino ?? b0, cuenta: m?.cuentaDestino ?? unica(b0, 'efectivo') };
   let fecha = m?.fecha ?? hoy();
   let viajeId = ed ? m.viajeId ?? null : opciones.viajeId ?? viaje?.id ?? null;
   const montoDe = campoDinero(m ? aTextoMonto(m.montoC) : '', { onInput: () => pintarInfo() }, de.moneda);
@@ -822,7 +856,7 @@ function formCambio(m, cerrar, opciones = {}) {
   };
   function pintarInfo() {
     const c1 = aCentavos(montoDe.input.value), c2 = aCentavos(montoA.input.value);
-    disponible.textContent = `Tienes ${fmt(tengo(de), { moneda: de.moneda })} en ${CUENTAS[de.cuenta].nombre}${tieneNegocio() ? ` · ${BOLSAS[de.bolsa].nombre}` : ''}`;
+    disponible.textContent = de.cuenta ? `Tienes ${fmt(tengo(de), { moneda: de.moneda })} en ${nombreCuenta(de.bolsa, de.cuenta)}${tieneNegocio() ? ` · ${BOLSAS[de.bolsa].nombre}` : ''}` : '';
     if (!(c1 > 0 && c2 > 0)) { llenar(info, h('small', { class: 'tenue' }, 'Escribe lo que diste y lo que te dieron; la app calcula tu tipo de cambio real.')); return; }
     const filas = [];
     if (esBase(de.moneda) && !esBase(a.moneda)) filas.push(fila('Tu tipo de cambio', textoTasa(a.moneda, c1 / c2), 'fuerte'));
@@ -840,11 +874,12 @@ function formCambio(m, cerrar, opciones = {}) {
   const lado = (titulo, x, campoM, esDe) => h('div', { class: 'campo' },
     h('span', { class: 'etiqueta' }, titulo),
     h('div', { class: 'fila-controles' }, selectMoneda(x.moneda, v => { x.moneda = v; campoM.fijarMoneda(v); pintar(); }, monedasDisponibles(viaje?.monedas || []), 'select select-moneda'), campoM.nodo),
-    h('div', { class: 'fila-controles' }, selBolsa(x.bolsa, v => { x.bolsa = v; pintarInfo(); }), segmentos(OPC_CUENTA, x.cuenta, v => { x.cuenta = v; pintarInfo(); }, 'mini')),
+    selBolsa(x.bolsa, v => { x.bolsa = v; x.cuenta = cuentaInicial(v, 'ultimaCuenta', SIN_CREDITO); pintar(); }),
+    selectorCuenta(x.bolsa, x.cuenta, v => { x.cuenta = v; pintarInfo(); }, SIN_CREDITO),
     esDe && disponible);
   const fijar = (dm, am) => {
     de.moneda = dm; a.moneda = am;
-    if (esBase(dm)) { de.cuenta = 'banco'; a.cuenta = 'efectivo'; } else { de.cuenta = 'efectivo'; a.cuenta = 'banco'; }
+    if (esBase(dm)) { de.cuenta = unica(de.bolsa, 'debito'); a.cuenta = unica(a.bolsa, 'efectivo'); } else { de.cuenta = unica(de.bolsa, 'efectivo'); a.cuenta = unica(a.bolsa, 'debito'); }
     montoDe.fijarMoneda(dm); montoA.fijarMoneda(am);
     if (!esBase(dm)) { const t = tengo(de); if (t > 0) montoDe.input.value = aTextoMonto(t); }
     pintar();
@@ -874,6 +909,7 @@ function formCambio(m, cerrar, opciones = {}) {
     const c1 = aCentavos(montoDe.input.value), c2 = aCentavos(montoA.input.value);
     if (!(c1 > 0)) return aviso('Escribe cuánto diste.');
     if (!(c2 > 0)) return aviso('Escribe cuánto te dieron.');
+    if (!de.cuenta || !a.cuenta) return aviso('Elige las cuentas: de dónde salió y a dónde entró.');
     if ((de.moneda || monedaBase()) === (a.moneda || monedaBase())) return aviso('Elige monedas distintas. Para mover dinero de la misma moneda usa «Mover».');
     const { viajeId: _v, ...previo } = m || {};
     const mov = {
@@ -900,36 +936,55 @@ const valuarSin = id => valuarDivisas(estado.movimientos.filter(x => x.id !== id
 
 // ---------- Mover dinero entre cuentas o bolsas ----------
 
-function formMover(m, cerrar) {
+function formMover(m, cerrar, opciones = {}) {
   const ed = !!m;
-  const de = { cuenta: m?.cuenta ?? 'banco', bolsa: m?.bolsa ?? 'personal' };
-  const a = { cuenta: m?.cuentaDestino ?? 'efectivo', bolsa: m?.bolsaDestino ?? 'personal' };
+  const tarjeta = opciones.pagarTarjeta ?? null;
+  const b0 = bolsaInicial(tarjeta?.bolsa ?? m?.bolsa ?? 'personal');
+  const de = { cuenta: m?.cuenta ?? (tarjeta ? unica(b0, 'debito') : null), bolsa: b0 };
+  const a = { cuenta: m?.cuentaDestino ?? tarjeta?.cuenta ?? null, bolsa: bolsaInicial(m?.bolsaDestino ?? b0) };
   let fecha = m?.fecha ?? hoy();
-  const monto = campoDinero(m ? aTextoMonto(m.montoC) : '');
+  const eTarjeta = tarjeta ? estadoTarjeta(tarjeta, estado.movimientos) : null;
+  const sugerido = eTarjeta ? (eTarjeta.pago?.paraNoIntereses || eTarjeta.deuda) : 0;
+  const monto = campoDinero(m ? aTextoMonto(m.montoC) : sugerido > 0 ? aTextoMonto(sugerido) : '');
   const nota = h('input', { type: 'text', value: m?.nota ?? '', placeholder: 'Opcional', maxlength: 120 });
-  const disponible = h('small', { class: 'tenue' });
-  const selDe = { b: null, c: null }, selA = { b: null, c: null };
+  const dispDe = h('small', { class: 'tenue' });
+  const dispA = h('small', { class: 'tenue' });
 
+  const textoCuenta = (lado, s) => {
+    if (!lado.cuenta) return '';
+    const c = infoCuenta(lado.bolsa, lado.cuenta);
+    const donde = `${tieneNegocio() ? `${BOLSAS[lado.bolsa].nombre} · ` : ''}${c.nombre}`;
+    if (c.tipo === 'credito') {
+      const e = estadoTarjeta(c, estado.movimientos.filter(x => x.id !== m?.id));
+      const extra = e.pago?.paraNoIntereses ? ` · para no generar intereses: ${fmt(e.pago.paraNoIntereses)} antes del ${fechaCorta(e.pago.fecha)}` : '';
+      return e.deuda ? `Debes ${fmt(e.deuda)} en ${donde}${extra}` : `${donde}: sin deuda`;
+    }
+    return `Hay ${fmt(s[lado.bolsa]?.[lado.cuenta] ?? 0)} en ${donde}`;
+  };
   const pintarDisponible = () => {
     const s = saldos(estado.movimientos.filter(x => x.id !== m?.id));
-    disponible.textContent = `Hay ${fmt(s[de.bolsa][de.cuenta])} en ${tieneNegocio() ? `${BOLSAS[de.bolsa].nombre} · ` : ''}${CUENTAS[de.cuenta].nombre}`;
+    dispDe.textContent = textoCuenta(de, s);
+    dispA.textContent = infoCuenta(a.bolsa, a.cuenta ?? '').tipo === 'credito' ? textoCuenta(a, s) : '';
+    dispDe.hidden = !dispDe.textContent; dispA.hidden = !dispA.textContent;
   };
+  const selDe = { b: null, c: null }, selA = { b: null, c: null };
+  selDe.c = selectorCuenta(de.bolsa, de.cuenta, x => { de.cuenta = x; pintarDisponible(); });
+  selA.c = selectorCuenta(a.bolsa, a.cuenta, x => { a.cuenta = x; pintarDisponible(); });
+  selDe.b = selBolsa(de.bolsa, x => { de.bolsa = x; de.cuenta = cuentaInicial(x); selDe.c.cambiarBolsa(x, de.cuenta); pintarDisponible(); });
+  selA.b = selBolsa(a.bolsa, x => { a.bolsa = x; a.cuenta = cuentaInicial(x); selA.c.cambiarBolsa(x, a.cuenta); pintarDisponible(); });
   const fijar = (dc, db, ac, ab) => {
     Object.assign(de, { cuenta: dc, bolsa: db });
     Object.assign(a, { cuenta: ac, bolsa: ab });
-    selDe.c.fijar(dc); selDe.b.fijar(db); selA.c.fijar(ac); selA.b.fijar(ab);
+    selDe.c.cambiarBolsa(db, dc); selA.c.cambiarBolsa(ab, ac);
+    selDe.b?.fijar(db); selA.b?.fijar(ab);
     pintarDisponible();
   };
-  selDe.b = segmentos(OPC_BOLSA, de.bolsa, x => { de.bolsa = x; pintarDisponible(); }, 'mini');
-  selDe.b.hidden = !tieneNegocio();
-  selDe.c = segmentos(OPC_CUENTA, de.cuenta, x => { de.cuenta = x; pintarDisponible(); }, 'mini');
-  selA.b = segmentos(OPC_BOLSA, a.bolsa, x => { a.bolsa = x; }, 'mini');
-  selA.b.hidden = !tieneNegocio();
-  selA.c = segmentos(OPC_CUENTA, a.cuenta, x => { a.cuenta = x; }, 'mini');
+  const hayCredito = cuentasDe(de.bolsa, { tipos: ['credito'] }).length > 0;
 
   async function alGuardar() {
     const montoC = aCentavos(monto.input.value);
     if (!(montoC > 0)) return aviso('Escribe cuánto moviste.');
+    if (!de.cuenta || !a.cuenta) return aviso('Elige de qué cuenta sale y a cuál llega.');
     if (de.cuenta === a.cuenta && de.bolsa === a.bolsa) return aviso('El origen y el destino son iguales.');
     const mov = {
       ...(m || {}), id: m?.id ?? uid(), tipo: 'transferencia', montoC, fecha, cuenta: de.cuenta, bolsa: de.bolsa,
@@ -937,7 +992,8 @@ function formMover(m, cerrar) {
     };
     const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', poner: mov }]);
     cerrar();
-    aviso(ed ? 'Cambios guardados' : `Movidos ${fmt(montoC)}`, { accion: 'Deshacer', alAccion: deshacer });
+    const aTarjeta = infoCuenta(a.bolsa, a.cuenta).tipo === 'credito';
+    aviso(ed ? 'Cambios guardados' : aTarjeta ? `Pago de ${fmt(montoC)} a ${nombreCuenta(a.bolsa, a.cuenta)} registrado` : `Movidos ${fmt(montoC)}`, { accion: 'Deshacer', alAccion: deshacer });
   }
   async function borrar() {
     const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', borrar: m.id }]);
@@ -946,35 +1002,47 @@ function formMover(m, cerrar) {
   }
 
   pintarDisponible();
+  const b = () => de.bolsa;
   return h('div', { class: 'form' },
-    h('div', { class: 'rapidos envolver' },
-      h('button', { type: 'button', class: 'chip', onClick: () => fijar('banco', de.bolsa, 'efectivo', de.bolsa) }, '🏧 Saqué del cajero'),
-      h('button', { type: 'button', class: 'chip', onClick: () => fijar('efectivo', de.bolsa, 'banco', de.bolsa) }, '🏦 Deposité al banco'),
-      tieneNegocio() && h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'negocio', de.cuenta, 'personal') }, '💼→🙂 Me pagué del negocio'),
-      tieneNegocio() && h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'personal', de.cuenta, 'negocio') }, '🙂→💼 Le metí al negocio')),
-    campo('¿Cuánto?', monto.nodo, disponible),
-    h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'Sale de'), h('div', { class: 'fila-controles' }, selDe.b, selDe.c)),
+    !tarjeta && h('div', { class: 'rapidos envolver' },
+      h('button', { type: 'button', class: 'chip', onClick: () => fijar(unica(b(), 'debito'), b(), unica(b(), 'efectivo'), b()) }, '🏧 Saqué del cajero'),
+      h('button', { type: 'button', class: 'chip', onClick: () => fijar(unica(b(), 'efectivo'), b(), unica(b(), 'debito'), b()) }, '🏦 Deposité al banco'),
+      hayCredito && h('button', { type: 'button', class: 'chip', onClick: () => fijar(unica(b(), 'debito'), b(), unica(b(), 'credito'), b()) }, '💳 Pagué mi tarjeta'),
+      tieneNegocio() && h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'negocio', a.cuenta, 'personal') }, '💼→🙂 Me pagué del negocio'),
+      tieneNegocio() && h('button', { type: 'button', class: 'chip', onClick: () => fijar(de.cuenta, 'personal', a.cuenta, 'negocio') }, '🙂→💼 Le metí al negocio')),
+    campo('¿Cuánto?', monto.nodo),
+    h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, tarjeta ? '¿De qué cuenta pagaste?' : 'Sale de'), selDe.b, selDe.c, dispDe),
     h('div', { class: 'flecha-mover' }, '↓'),
-    h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'Llega a'), h('div', { class: 'fila-controles' }, selA.b, selA.c)),
+    h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, tarjeta ? 'Tarjeta' : 'Llega a'), !tarjeta && selA.b, selA.c, dispA),
     h('div', { class: 'fila-controles' }, chipFecha(fecha, x => { fecha = x; })),
     campo('Nota', nota),
-    h('p', { class: 'tenue' }, 'Mover dinero no cuenta como gasto ni como ingreso.'),
+    h('p', { class: 'tenue' }, tarjeta || hayCredito ? 'Mover dinero o pagar tu tarjeta no cuenta como gasto: el gasto se contó cuando compraste con ella.' : 'Mover dinero no cuenta como gasto ni como ingreso.'),
     h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: borrar }, 'Borrar'),
-      h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : 'Mover')));
+      h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : tarjeta ? 'Registrar pago' : 'Mover')));
 }
 
 // ---------- Ajustes de saldo ----------
 
 export function abrirAjusteSaldo() {
-  let bolsa = 'personal', cuenta = 'efectivo';
+  let bolsa = 'personal', cuenta = null;
   abrirHoja(cerrar => {
-    const actual = h('p', { class: 'grande' });
+    const cont = h('div', { class: 'form' });
     const real = campoDinero('');
-    const pintar = () => { actual.textContent = fmt(saldos(estado.movimientos)[bolsa][cuenta]); };
+    const saldoDe = () => saldos(estado.movimientos)[bolsa]?.[cuenta] ?? 0;
+    const esCredito = () => !!cuenta && infoCuenta(bolsa, cuenta).tipo === 'credito';
+    const sel = selectorCuenta(bolsa, cuenta, x => { cuenta = x; pintar(); });
+    const actual = h('p', { class: 'grande' });
+    const etqReal = h('span', { class: 'etiqueta' });
+    const pintar = () => {
+      const s = saldoDe();
+      actual.textContent = !cuenta ? '—' : esCredito() ? (s < 0 ? `Debes ${fmt(-s)}` : s > 0 ? `A favor ${fmt(s)}` : 'Sin deuda') : fmt(s);
+      etqReal.textContent = esCredito() ? '¿Cuánto debes de verdad? (lo que dice tu banco)' : '¿Cuánto tienes de verdad?';
+    };
     async function alGuardar() {
+      if (!cuenta) return aviso('Elige la cuenta.');
       const realC = aCentavos(real.input.value);
-      if (Number.isNaN(realC)) return aviso('Escribe cuánto tienes de verdad.');
-      const delta = realC - saldos(estado.movimientos)[bolsa][cuenta];
+      if (Number.isNaN(realC)) return aviso(esCredito() ? 'Escribe cuánto debes de verdad.' : 'Escribe cuánto tienes de verdad.');
+      const delta = (esCredito() ? -Math.abs(realC) : realC) - saldoDe();
       if (delta === 0) { cerrar(); return aviso('Ya cuadra, no hubo cambios.'); }
       const mov = { id: uid(), tipo: 'ajuste', montoC: delta, fecha: hoy(), cuenta, bolsa, nota: 'Ajuste de saldo', creado: Date.now() };
       const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', poner: mov }]);
@@ -982,13 +1050,15 @@ export function abrirAjusteSaldo() {
       aviso(`Saldo ajustado (${fmt(delta, { signo: true })})`, { accion: 'Deshacer', alAccion: deshacer });
     }
     pintar();
-    return h('div', { class: 'form' },
+    llenar(cont,
       barraHoja('Ajustar un saldo', cerrar),
-      h('p', { class: 'tenue' }, 'Si lo que tienes en la mano o en el banco no coincide con la app, escribe la cantidad real y la app hace el ajuste. No cuenta como gasto ni ingreso.'),
-      h('div', { class: 'fila-controles' }, selBolsa(bolsa, x => { bolsa = x; pintar(); }), segmentos(OPC_CUENTA, cuenta, x => { cuenta = x; pintar(); }, 'mini')),
-      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'La app dice que tienes'), actual),
-      campo('¿Cuánto tienes de verdad?', real.nodo),
+      h('p', { class: 'tenue' }, 'Si lo que tienes en la mano, en el banco o lo que debes en tu tarjeta no coincide con la app, escribe la cantidad real y la app hace el ajuste. No cuenta como gasto ni ingreso.'),
+      selBolsa(bolsa, x => { bolsa = x; cuenta = cuentaInicial(x); sel.cambiarBolsa(x, cuenta); pintar(); }),
+      sel,
+      h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'La app dice'), actual),
+      h('label', { class: 'campo' }, etqReal, real.nodo),
       h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: alGuardar }, 'Ajustar')));
+    return cont;
   });
 }
 
@@ -996,7 +1066,7 @@ function abrirAjusteExistente(m) {
   abrirHoja(cerrar => h('div', { class: 'form' },
     barraHoja(m.tipo === 'ajuste' ? 'Ajuste de saldo' : 'Movimiento', cerrar),
     h('p', { class: 'grande' }, fmt(['prestamo', 'pago-prestamo'].includes(m.tipo) ? -m.montoC : m.montoC, { signo: true, moneda: m.moneda })),
-    h('p', { class: 'tenue' }, [m.nota, tieneNegocio() && BOLSAS[m.bolsa]?.nombre, CUENTAS[m.cuenta]?.nombre, fechaAmigable(m.fecha)].filter(Boolean).join(' · ')),
+    h('p', { class: 'tenue' }, [m.nota, tieneNegocio() && BOLSAS[m.bolsa]?.nombre, nombreCuenta(m.bolsa, m.cuenta), fechaAmigable(m.fecha)].filter(Boolean).join(' · ')),
     h('div', { class: 'acciones' }, h('button', {
       class: 'btn secundario peligro-texto',
       onClick: async () => { const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', borrar: m.id }]); cerrar(); aviso('Borrado', { accion: 'Deshacer', alAccion: deshacer }); },

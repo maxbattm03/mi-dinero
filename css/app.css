@@ -399,3 +399,19 @@ details.pagadas summary { cursor: pointer; color: var(--tenue); font-weight: 600
   .tecla { min-height: 40px; }
   .linea-divisa { gap: 2px; }
 }
+
+/* v2.1 — Cuentas y tarjetas */
+.selector-cuenta { justify-content: flex-start; }
+.selector-etiqueta { font-size: 13px; font-weight: 600; color: var(--tenue, #6c757d); flex: none; }
+.chip.chip-cuenta { max-width: 190px; overflow: hidden; text-overflow: ellipsis; display: inline-block; line-height: 40px; }
+.selector-cuenta.falta .chip-cuenta { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primario) 45%, transparent); }
+.selector-cuenta.falta .selector-etiqueta { color: var(--primario); }
+.saldo-cuentas.lista-cuentas { display: flex; flex-direction: column; gap: 6px; }
+.lista-cuentas .cuenta-bolsa { font-size: 12px; font-weight: 700; opacity: .8; text-transform: uppercase; letter-spacing: .04em; margin-top: 4px; }
+.lista-cuentas .cuenta-fila { background: rgba(255, 255, 255, .14); border-radius: 12px; padding: 9px 12px; display: flex; align-items: center; gap: 8px; color: inherit; text-align: left; width: 100%; font: inherit; border: 0; }
+.lista-cuentas .cuenta-nombre { flex: 1; min-width: 0; font-size: 15px; opacity: .95; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lista-cuentas .cuenta-valor { display: flex; flex-direction: column; align-items: flex-end; font-size: 17px; }
+.lista-cuentas strong.cuenta-valor.neg { color: #ffd2c6; }
+.lista-cuentas .cuenta-valor small { font-size: 12px; opacity: .85; font-weight: 500; }
+.lista-cuentas .chevron { opacity: .7; }
+.saldo-tarjetas { font-size: 13px; opacity: .9; margin-top: 2px; }

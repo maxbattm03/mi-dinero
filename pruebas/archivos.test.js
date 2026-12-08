@@ -70,11 +70,11 @@ test('respaldo completo: ida y vuelta con fotos, sin el PIN', async () => {
 test('Excel: hojas con datos correctos y archivo para revisar con Python', async () => {
   const datos = datosDemo();
   const hojas = hojasExcel(datos);
-  assert.deepEqual(hojas.map(h => h.nombre), ['Movimientos', 'Ventas', 'Costos de ventas', 'Me deben', 'Resumen por mes', 'Gastos por categoría']);
-  const ventas = hojas[1].filas[0];
+  assert.deepEqual(hojas.map(h => h.nombre), ['Movimientos', 'Cuentas', 'Ventas', 'Costos de ventas', 'Me deben', 'Resumen por mes', 'Gastos por categoría']);
+  const ventas = hojas[2].filas[0];
   assert.equal(ventas[4], 10000); // total en pesos
   assert.equal(ventas[6], 9500); // limpio
-  const deben = hojas[3].filas[0];
+  const deben = hojas[4].filas[0];
   assert.equal(deben[7], 6000);
   const xlsx = crearExcel(datos);
   const partes = await leerZip(xlsx);
@@ -97,11 +97,11 @@ test('v2: respaldo con viajes y Excel con divisas, «Yo debo» y viajes', async 
   const { contenido } = await leerRespaldo(crearRespaldo(datos, []));
   assert.deepEqual(contenido.viajes, datos.viajes);
   const hojas = hojasExcel(datos);
-  assert.deepEqual(hojas.map(h => h.nombre), ['Movimientos', 'Ventas', 'Costos de ventas', 'Me deben', 'Yo debo', 'Viajes', 'Resumen por mes', 'Gastos por categoría']);
+  assert.deepEqual(hojas.map(h => h.nombre), ['Movimientos', 'Cuentas', 'Ventas', 'Costos de ventas', 'Me deben', 'Yo debo', 'Viajes', 'Resumen por mes', 'Gastos por categoría']);
   const g = hojas[0].filas.find(f => f.includes('Viaje de prueba') && f[1] === 'Gasto');
   assert.deepEqual(g.slice(5, 8), ['EUR', 25, 500]); // €25 a $20 = $500
-  assert.equal(hojas[5].filas[0][4], 500);
-  assert.equal(hojas[4].filas[0][7], 500);
+  assert.equal(hojas[6].filas[0][4], 500);
+  assert.equal(hojas[5].filas[0][7], 500);
   // Un respaldo viejo (sin viajes) se acepta
   const viejo = crearZip([{ nombre: 'datos.json', datos: JSON.stringify({ app: 'mi-dinero', version: 1, categorias: [], movimientos: [], ventas: [], deudas: [] }) }]);
   assert.deepEqual((await leerRespaldo(viejo)).contenido.viajes, []);

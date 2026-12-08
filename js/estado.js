@@ -1,11 +1,11 @@
 // Estado en memoria + guardado en IndexedDB, con «deshacer» genérico.
 import { todos, escribir, obtener } from './db.js';
-import { categoriasIniciales } from './calc.js';
+import { categoriasIniciales, cuentasIniciales } from './calc.js';
 import { hoy, mesDe } from './dinero.js';
 import { fijarMonedaBase } from './monedas.js';
 
 export const estado = {
-  categorias: [], movimientos: [], ventas: [], deudas: [], viajes: [], ajustes: new Map(),
+  categorias: [], movimientos: [], ventas: [], deudas: [], viajes: [], cuentas: [], ajustes: new Map(),
   rev: 0, pestaña: 'inicio', dirDeudas: 'me-deben', mes: mesDe(hoy()), hayActualizacion: false, aplicarActualizacion: null,
 };
 
@@ -14,7 +14,13 @@ export function alCambiar(fn) { oyentes.add(fn); return () => oyentes.delete(fn)
 export function avisarCambio() { for (const fn of [...oyentes]) fn(); }
 
 export async function cargar() {
-  const [categorias, movimientos, ventas, deudas, viajes, ajustes] = await Promise.all(['categorias', 'movimientos', 'ventas', 'deudas', 'viajes', 'ajustes'].map(todos));
+  const [categorias, movimientos, ventas, deudas, viajes, cuentas, ajustes] = await Promise.all(['categorias', 'movimientos', 'ventas', 'deudas', 'viajes', 'cuentas', 'ajustes'].map(todos));
+  if (!cuentas.length) {
+    // Efectivo y Banco de siempre se vuelven cuentas con nombre (los movimientos no cambian).
+    const iniciales = cuentasIniciales();
+    await escribir(iniciales.map(c => ({ tienda: 'cuentas', poner: c })));
+    cuentas.push(...iniciales);
+  }
   if (!categorias.length) {
     const iniciales = categoriasIniciales();
     await escribir(iniciales.map(c => ({ tienda: 'categorias', poner: c })));
@@ -29,7 +35,7 @@ export async function cargar() {
       ajustes.push({ clave: 'categoriasV2', valor: true });
     }
   }
-  Object.assign(estado, { categorias, movimientos, ventas, deudas, viajes, ajustes: new Map(ajustes.map(a => [a.clave, a.valor])) });
+  Object.assign(estado, { categorias, movimientos, ventas, deudas, viajes, cuentas, ajustes: new Map(ajustes.map(a => [a.clave, a.valor])) });
   fijarMonedaBase(ajuste('moneda', 'MXN'));
   estado.rev++;
 }
@@ -37,7 +43,7 @@ export async function cargar() {
 export const ajuste = (clave, def) => (estado.ajustes.has(clave) ? estado.ajustes.get(clave) : def);
 export const categoria = id => estado.categorias.find(c => c.id === id);
 
-const LISTAS = new Set(['categorias', 'movimientos', 'ventas', 'deudas', 'viajes']);
+const LISTAS = new Set(['categorias', 'movimientos', 'ventas', 'deudas', 'viajes', 'cuentas']);
 
 /** Guarda en la base y actualiza la memoria. ops: [{ tienda, poner } | { tienda, borrar }] */
 export async function guardar(ops, { silencioso = false } = {}) {

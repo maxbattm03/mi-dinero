@@ -3,7 +3,7 @@ import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, vacio, ca
 import { estado, ajuste, fijarAjuste, categoria, avisarCambio, irA, guardar, cargar } from './estado.js';
 import { fmt, aCentavos, hoy, mesDe, nombreMes, sumarMeses, fechaAmigable, fechaCorta, diasEntre, uid } from './dinero.js';
 import {
-  CUENTAS, BOLSAS, COLORES, saldos, saldoVista, deltaVista, tocaVista, enVista, resumenMes, serieMeses, resumenVentas,
+  BOLSAS, COLORES, saldos, saldoVista, estadoTarjeta, pagosTarjetas, bolsasDeVista, deltaVista, tocaVista, enVista, resumenMes, serieMeses, resumenVentas,
   limpioVenta, estadoDeuda, totalPorCobrar, categoriasIniciales, agruparPorPersona, totalQueDebo, proximosPagos, deltaDivisa, CAT_TIPO_CAMBIO,
 } from './calc.js';
 import { valorBase } from './divisas.js';
@@ -13,10 +13,11 @@ import { tarjetaViaje, tarjetaDivisas } from './viajes.js';
 import { dona, barrasMeses, barraProgreso } from './graficas.js';
 import { abrirCaptura, abrirMovimiento, abrirPersona, abrirAjusteSaldo } from './formularios.js';
 import { crearRespaldo, leerRespaldo, crearExcel } from './archivos.js';
+import { cuentasDe, nombreCuenta, abrirCuentas, abrirTarjeta } from './cuentas.js';
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '2.0.0';
+export const VERSION_APP = '2.1.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------
@@ -49,7 +50,7 @@ function describir(m) {
   } else if (m.tipo === 'transferencia') {
     icono = '🔁';
     titulo = m.bolsa === m.bolsaDestino
-      ? `${CUENTAS[m.cuenta].nombre} → ${CUENTAS[m.cuentaDestino].nombre}`
+      ? `${nombreCuenta(m.bolsa, m.cuenta)} → ${nombreCuenta(m.bolsaDestino, m.cuentaDestino)}`
       : `${BOLSAS[m.bolsa].nombre} → ${BOLSAS[m.bolsaDestino].nombre}`;
     if (m.nota) sub.push(m.nota);
   } else if (m.tipo === 'cambio') {
@@ -63,7 +64,7 @@ function describir(m) {
     icono = '⚖️'; titulo = m.nota || 'Ajuste de saldo';
   }
   if (negocio && (m.tipo !== 'transferencia' || m.bolsa === m.bolsaDestino)) sub.push(BOLSAS[m.bolsa]?.nombre);
-  if (m.tipo !== 'transferencia' && m.tipo !== 'cambio') sub.push(CUENTAS[m.cuenta]?.nombre);
+  if (m.tipo !== 'transferencia' && m.tipo !== 'cambio') sub.push(nombreCuenta(m.bolsa, m.cuenta));
   if (m.viajeId) sub.push(estado.viajes.find(v => v.id === m.viajeId)?.emoji || '✈️');
   return { icono, color, titulo, sub: sub.filter(Boolean).join(' · ') + (m.fotoId ? ' · 📎' : '') };
 }
@@ -149,23 +150,52 @@ const NOMBRE_SECCION = { ventas: ['🏷️', 'Ventas'], deudas: ['🤝', 'Deudas
 
 /** Pagos de «Yo debo» que vencen pronto. */
 function avisoPagos(vista) {
-  if (!usaDeudas()) return null;
-  const prox = proximosPagos(estado.deudas, estado.movimientos, hoy(), 7, vista);
-  if (!prox.length) return null;
+  const prox = usaDeudas() ? proximosPagos(estado.deudas, estado.movimientos, hoy(), 7, vista) : [];
+  const tarjetas = pagosTarjetas(estado.cuentas, estado.movimientos, hoy(), 7, vista);
+  if (!prox.length && !tarjetas.length) return null;
+  const filaTarjeta = ({ c, e }) => h('button', { class: 'fila-mov', onClick: () => abrirTarjeta(c) },
+    h('span', { class: 'icono-cat', style: { background: e.pago.dias <= 2 ? '#cf4f3322' : '#F3A71222' } }, c.icono || '💳'),
+    h('span', { class: 'fila-texto' },
+      h('span', { class: 'fila-titulo' }, `${c.nombre} · para no generar intereses`),
+      h('span', { class: `fila-sub ${e.pago.dias <= 2 ? 'neg' : ''}` }, `Paga antes del ${fechaCorta(e.pago.fecha)} (${e.pago.dias === 0 ? 'hoy' : e.pago.dias === 1 ? 'mañana' : `en ${e.pago.dias} días`})`)),
+    h('span', { class: 'fila-monto neg' }, fmt(e.pago.paraNoIntereses)));
   return h('section', { class: 'tarjeta proximos' },
     h('h2', null, prox.some(p => p.vencido) ? '⏰ Pagos atrasados o por vencer' : '🗓️ Pagos de esta semana'),
-    h('div', { class: 'lista' }, prox.slice(0, 4).map(p => h('button', { class: 'fila-mov', onClick: () => { estado.dirDeudas = 'yo-debo'; abrirPersona(clavePersonaDe(p.d), 'yo-debo'); } },
+    h('div', { class: 'lista' }, tarjetas.map(filaTarjeta), prox.slice(0, 4).map(p => h('button', { class: 'fila-mov', onClick: () => { estado.dirDeudas = 'yo-debo'; abrirPersona(clavePersonaDe(p.d), 'yo-debo'); } },
       h('span', { class: 'icono-cat', style: { background: p.vencido ? '#cf4f3322' : '#F3A71222' } }, p.vencido ? '⚠️' : '🗓️'),
       h('span', { class: 'fila-texto' },
         h('span', { class: 'fila-titulo' }, `${p.d.persona}${p.d.concepto ? ` · ${p.d.concepto}` : ''}`),
         h('span', { class: `fila-sub ${p.vencido ? 'neg' : ''}` }, [p.numero ? `Pago ${p.numero} de ${p.de}` : null, `${p.vencido ? 'venció' : 'vence'} ${fechaAmigable(p.fecha).toLowerCase()}`].filter(Boolean).join(' · '))),
       h('span', { class: 'fila-monto neg' }, fmt(p.montoC))))));
 }
+/** Una fila por cuenta de la vista: efectivo y bancos con su saldo; tarjetas con lo que debes y lo disponible. */
+function filasCuentas(sb, vista) {
+  const bolsas = tieneNegocio() ? bolsasDeVista(vista) : ['personal'];
+  const conTitulo = bolsas.length > 1;
+  const fila = c => {
+    const v = sb[c.bolsa]?.[c.cuenta] ?? 0;
+    if (c.tipo === 'credito') {
+      const e = estadoTarjeta(c, estado.movimientos);
+      return h('button', { class: 'cuenta-fila credito', onClick: () => abrirTarjeta(c) },
+        h('span', { class: 'cuenta-nombre' }, `${c.icono} ${c.nombre}`),
+        h('span', { class: 'cuenta-valor' }, h('strong', null, e.deuda ? `Debes ${fmt(e.deuda)}` : e.aFavor ? `A favor ${fmt(e.aFavor)}` : 'Sin deuda'),
+          e.disponible != null && h('small', null, `Disponible ${fmt(e.disponible)}`)),
+        h('span', { class: 'chevron' }, '›'));
+    }
+    return h('div', { class: 'cuenta-fila' }, h('span', { class: 'cuenta-nombre' }, `${c.icono} ${c.nombre}`), h('strong', { class: `cuenta-valor ${v < 0 ? 'neg' : ''}` }, fmt(v)));
+  };
+  return h('div', { class: 'saldo-cuentas lista-cuentas' }, bolsas.map(b => {
+    const lista = estado.cuentas.filter(c => c.bolsa === b && (!c.archivada || (sb[b]?.[c.cuenta] ?? 0) !== 0))
+      .sort((x, y) => (x.orden ?? 99) - (y.orden ?? 99) || (x.creado || 0) - (y.creado || 0));
+    return [conTitulo && h('span', { class: 'cuenta-bolsa' }, `${BOLSAS[b].icono} ${BOLSAS[b].nombre}`), lista.map(fila)];
+  }));
+}
 const clavePersonaDe = d => String(d.persona ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('es-MX');
 
 export function pantallaInicio() {
   const vista = vistaActual();
-  const s = saldoVista(saldos(estado.movimientos), vista);
+  const sb = saldos(estado.movimientos);
+  const s = saldoVista(sb, vista, estado.cuentas);
   const mes = mesDe(hoy());
   const r = resumenMes(estado.movimientos, mes, vista, valuacion());
   const deudas = usaDeudas();
@@ -185,9 +215,8 @@ export function pantallaInicio() {
     h('section', { class: 'tarjeta saldo' },
       h('p', { class: 'etq' }, vista === 'todo' ? 'Tienes en total' : `Tienes en ${BOLSAS[vista].nombre}`),
       h('p', { class: `saldo-total ${s.total < 0 ? 'neg' : ''}` }, fmt(s.total)),
-      h('div', { class: 'saldo-cuentas' },
-        h('div', null, h('span', null, '💵 Efectivo'), h('strong', null, fmt(s.efectivo))),
-        h('div', null, h('span', null, '🏦 Banco'), h('strong', null, fmt(s.banco))))),
+      filasCuentas(sb, vista),
+      s.deudaTarjetas > 0 && h('p', { class: 'saldo-tarjetas' }, `Debes en tarjetas ${fmt(s.deudaTarjetas)} (no se resta arriba)`)),
     avisoPagos(vista),
     viaje && tarjetaViaje(viaje),
     h('section', { class: 'datos' },
@@ -438,7 +467,7 @@ export async function hacerRespaldo() {
   try {
     const fotos = await todos('fotos');
     const ajustes = [...estado.ajustes].map(([clave, valor]) => ({ clave, valor }));
-    const zip = crearRespaldo({ categorias: estado.categorias, movimientos: estado.movimientos, ventas: estado.ventas, deudas: estado.deudas, viajes: estado.viajes, ajustes }, fotos);
+    const zip = crearRespaldo({ categorias: estado.categorias, movimientos: estado.movimientos, ventas: estado.ventas, deudas: estado.deudas, viajes: estado.viajes, cuentas: estado.cuentas, ajustes }, fotos);
     ofrecerArchivo(new Blob([zip], { type: 'application/zip' }), `respaldo-mi-dinero-${hoy()}.zip`, 'Tu respaldo está listo',
       esIOS() ? 'Toca «Guardar archivo», elige «Guardar en Archivos» y ponlo en iCloud Drive. Así recuperas todo si cambias o pierdes el teléfono.'
         : 'Guárdalo en tu nube o mándatelo por correo. Así recuperas todo si cambias o pierdes el teléfono.',
@@ -505,6 +534,7 @@ export function abrirAjustes() {
           opcion('📊', 'Exportar a Excel', 'Todas tus cuentas en hojas', exportarExcel)),
         h('h3', { class: 'titulo-chico' }, 'Tu dinero'),
         h('div', { class: 'grupo' },
+          opcion('💳', 'Cuentas y tarjetas', 'Tus bancos, tarjetas de crédito y efectivo', abrirCuentas),
           opcion('⚖️', 'Ajustar un saldo', 'Si la app no cuadra con lo que tienes', abrirAjusteSaldo),
           opcion('🏷️', 'Categorías', 'Cambia nombres, íconos y colores', abrirCategorias),
           opcion(infoMoneda(monedaBase()).bandera, 'Moneda principal', `${monedaBase()} · ${infoMoneda(monedaBase()).nombre}`, () => elegirMonedaBase(pintar))),
@@ -576,7 +606,7 @@ async function pedirPersistencia() {
 async function borrarTodo() {
   if (!await confirmar('¿Borrar TODO?', 'Se borran movimientos, ventas, deudas, viajes y fotos. No se puede deshacer.', { si: 'Sí, borrar todo', peligro: true })) return;
   if (!await confirmar('¿Segurísimo?', '¿Ya hiciste un respaldo? Esta es la última pregunta.', { si: 'Borrar todo', peligro: true })) return;
-  const conservar = ['moneda', 'modNegocio', 'modDeudas', 'modViajes', 'pinHash', 'pinSal'].filter(k => estado.ajustes.has(k)).map(k => ({ clave: k, valor: estado.ajustes.get(k) }));
+  const conservar = ['moneda', 'modNegocio', 'modDeudas', 'modViajes', 'recordarCuenta', 'pinHash', 'pinSal'].filter(k => estado.ajustes.has(k)).map(k => ({ clave: k, valor: estado.ajustes.get(k) }));
   await vaciarYCargar({ categorias: categoriasIniciales(), ajustes: [{ clave: 'bienvenidaVista', valor: true }, { clave: 'categoriasV2', valor: true }, ...conservar] });
   await cargar();
   cerrarTodasLasHojas();
@@ -658,7 +688,7 @@ export function abrirBienvenida() {
     };
     const bloque = bolsa => h('div', { class: 'campo' }, negocio && h('span', { class: 'etiqueta' }, `${BOLSAS[bolsa].icono} ${BOLSAS[bolsa].nombre}`),
       h('div', { class: 'fila-controles' }, ...['efectivo', 'banco'].map(cuenta => h('label', { class: 'campo mini' },
-        h('small', null, `${CUENTAS[cuenta].icono} ${CUENTAS[cuenta].nombre}`),
+        h('small', null, cuenta === 'efectivo' ? '💵 Efectivo' : '🏦 Banco'),
         h('div', { class: 'campo-dinero' }, h('span', null, infoSimbolo(moneda)), entrada(`${bolsa}-${cuenta}`))))));
     async function empezar() {
       const ops = [];
@@ -695,6 +725,7 @@ export function abrirBienvenida() {
       h('p', { class: 'tenue' }, 'Opcional. Así los saldos empiezan bien. Puedes ajustarlos después.'),
       bloque('personal'),
       negocio && bloque('negocio'),
+      h('small', { class: 'tenue bloque' }, '¿Tienes varias cuentas o tarjetas de crédito? Agrégalas después en Ajustes → Cuentas y tarjetas.'),
       h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: empezar }, 'Empezar')));
     pintar();
     return cont;

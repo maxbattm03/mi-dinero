@@ -1,12 +1,27 @@
 // Reglas de negocio puras: saldos, resúmenes, ventas, deudas y viajes. Sin DOM ni base de datos.
-import { sumarMeses, sumarDias, hoy, diasEntre, sumarMesesAFecha } from './dinero.js';
+import { sumarMeses, sumarDias, hoy, diasEntre, sumarMesesAFecha, mesDe } from './dinero.js';
 import { esBase } from './monedas.js';
 import { valuarDivisas, valorBase } from './divisas.js';
 
+/** Cuentas de siempre (cada bolsa tiene las suyas). Se pueden renombrar y agregar más en Ajustes. */
 export const CUENTAS = {
   efectivo: { nombre: 'Efectivo', icono: '💵' },
   banco: { nombre: 'Banco', icono: '🏦' },
 };
+export const TIPOS_CUENTA = {
+  efectivo: { nombre: 'Efectivo', icono: '💵' },
+  debito: { nombre: 'Banco o débito', icono: '🏦' },
+  credito: { nombre: 'Tarjeta de crédito', icono: '💳' },
+};
+export const claveCuenta = (bolsa, cuenta) => `${bolsa}|${cuenta}`;
+
+/** Registros de las cuentas de siempre: el id de cuenta que guardan los movimientos no cambia ('efectivo', 'banco'). */
+export function cuentasIniciales(bolsas = ['personal', 'negocio']) {
+  return bolsas.flatMap((bolsa, i) => [
+    { id: claveCuenta(bolsa, 'efectivo'), cuenta: 'efectivo', bolsa, nombre: 'Efectivo', tipo: 'efectivo', icono: '💵', orden: 0, archivada: false, creado: i * 2 },
+    { id: claveCuenta(bolsa, 'banco'), cuenta: 'banco', bolsa, nombre: 'Banco', tipo: 'debito', icono: '🏦', orden: 1, archivada: false, creado: i * 2 + 1 },
+  ]);
+}
 export const BOLSAS = {
   personal: { nombre: 'Personal', icono: '🙂' },
   negocio: { nombre: 'Negocio', icono: '💼' },
@@ -92,7 +107,7 @@ export function saldos(movs) {
   const s = { personal: { efectivo: 0, banco: 0 }, negocio: { efectivo: 0, banco: 0 } };
   for (const m of movs) {
     for (const e of efectos(m)) {
-      if (esBase(e.moneda) && s[e.bolsa] && e.cuenta in s[e.bolsa]) s[e.bolsa][e.cuenta] += e.delta;
+      if (esBase(e.moneda) && s[e.bolsa] && e.cuenta) s[e.bolsa][e.cuenta] = (s[e.bolsa][e.cuenta] || 0) + e.delta;
     }
   }
   return s;
@@ -101,13 +116,63 @@ export function saldos(movs) {
 export const bolsasDeVista = vista => (vista === 'todo' ? ['personal', 'negocio'] : [vista]);
 export const enVista = (bolsa, vista) => vista === 'todo' || bolsa === vista;
 
-export function saldoVista(s, vista) {
-  let efectivo = 0, banco = 0;
+/**
+ * Totales de la vista. `total` = lo que tienes (efectivo + débito); las tarjetas de crédito van aparte en `deudaTarjetas`.
+ * `cuentas`: registros de cuentas (para saber cuáles son de crédito). Sin ellos, todo cuenta como dinero.
+ */
+export function saldoVista(s, vista, cuentas = []) {
+  const tipo = new Map(cuentas.map(c => [claveCuenta(c.bolsa, c.cuenta), c.tipo]));
+  let efectivo = 0, banco = 0, deudaTarjetas = 0, saldoTarjetas = 0;
   for (const b of bolsasDeVista(vista)) {
-    efectivo += s[b].efectivo;
-    banco += s[b].banco;
+    for (const [cuenta, v] of Object.entries(s[b])) {
+      const t = tipo.get(claveCuenta(b, cuenta)) ?? (cuenta === 'efectivo' ? 'efectivo' : 'debito');
+      if (t === 'credito') { saldoTarjetas += v; deudaTarjetas += Math.max(0, -v); }
+      else if (t === 'efectivo') efectivo += v;
+      else banco += v;
+    }
   }
-  return { efectivo, banco, total: efectivo + banco };
+  return { efectivo, banco, total: efectivo + banco, deudaTarjetas, saldoTarjetas };
+}
+
+// ---------- Tarjetas de crédito ----------
+
+const p2 = n => String(n).padStart(2, '0');
+/** 'AAAA-MM' + día → fecha; si el mes es más corto, el último día. */
+export function fechaConDia(ym, dia) {
+  const [y, m] = ym.split('-').map(Number);
+  return `${ym}-${p2(Math.min(dia, new Date(y, m, 0).getDate()))}`;
+}
+
+/**
+ * Estado de una tarjeta de crédito: lo que debes, lo disponible y el siguiente pago.
+ * «Para no generar intereses» = lo que debías al último corte menos lo que has pagado después del corte.
+ */
+export function estadoTarjeta(c, movs, referencia = hoy()) {
+  const deltas = [];
+  for (const m of movs) for (const e of efectos(m)) {
+    if (esBase(e.moneda) && e.bolsa === c.bolsa && e.cuenta === c.cuenta) deltas.push({ fecha: m.fecha, delta: e.delta });
+  }
+  const saldo = deltas.reduce((t, x) => t + x.delta, 0);
+  const deuda = Math.max(0, -saldo);
+  const out = { saldo, deuda, aFavor: Math.max(0, saldo), disponible: c.limiteC > 0 ? c.limiteC - deuda : null, uso: c.limiteC > 0 ? deuda / c.limiteC : null, pago: null };
+  if (c.diaPago >= 1 && c.diaCorte >= 1) {
+    let fechaPago = fechaConDia(mesDe(referencia), c.diaPago);
+    if (fechaPago < referencia) fechaPago = fechaConDia(sumarMeses(mesDe(referencia), 1), c.diaPago);
+    let corte = fechaConDia(mesDe(fechaPago), c.diaCorte);
+    if (corte >= fechaPago) corte = fechaConDia(sumarMeses(mesDe(fechaPago), -1), c.diaCorte);
+    const alCorte = deltas.filter(x => x.fecha <= corte).reduce((t, x) => t + x.delta, 0);
+    const pagadoDespues = deltas.filter(x => x.fecha > corte && x.delta > 0).reduce((t, x) => t + x.delta, 0);
+    out.pago = { fecha: fechaPago, corte, deudaAlCorte: Math.max(0, -alCorte), paraNoIntereses: Math.max(0, -alCorte - pagadoDespues), dias: diasEntre(referencia, fechaPago) };
+  }
+  return out;
+}
+
+/** Tarjetas con pago en los próximos `dias` y algo por pagar. */
+export function pagosTarjetas(cuentas, movs, referencia = hoy(), dias = 7, vista = 'todo') {
+  return cuentas.filter(c => c.tipo === 'credito' && !c.archivada && enVista(c.bolsa, vista))
+    .map(c => ({ c, e: estadoTarjeta(c, movs, referencia) }))
+    .filter(x => x.e.pago && x.e.pago.dias <= dias && x.e.pago.paraNoIntereses > 0)
+    .sort((a, b) => (a.e.pago.fecha < b.e.pago.fecha ? -1 : 1));
 }
 
 /** Cuánto cambia el dinero (en moneda principal) de la vista con este movimiento (0 si es un cambio interno). */

@@ -12,13 +12,14 @@ Al abrirla por primera vez eliges tu moneda, si tienes negocio y qué secciones 
 > Importante: si la usas desde Safari sin instalarla, Safari puede borrar tus datos después de 7 días sin abrirla.
 
 ## Uso diario
-- **Botón + verde**: registra un gasto en 3 toques: monto → categoría → Guardar. Arriba puedes cambiar a Ingreso, Venta, Deuda, Mover o Cambio.
+- **Botón + verde**: registra un gasto: monto → cuenta («Sale de») → categoría → Guardar. Arriba puedes cambiar a Ingreso, Venta, Deuda, Mover o Cambio.
+- **Cuentas y tarjetas** (Ajustes): agrega tus bancos, tarjetas de débito y de crédito con su nombre. En Inicio ves el saldo de cada una; en las de crédito, cuánto debes y cuánto tienes disponible. Con el día de corte y de pago, Inicio te avisa cuánto pagar para no generar intereses. Comprar con la tarjeta de crédito es gasto ese día; pagarla es «Mover» (botón «Pagar la tarjeta»), no otro gasto. Si prefieres que no pregunte la cuenta cada vez, prende «Recordar la última cuenta».
 - **Personal / Negocio** (si prendiste Negocio): elige a qué bolsa va cada movimiento. Arriba en Inicio puedes ver Todo, solo Personal o solo Negocio.
 - **Venta**: pon cuánto cobras, cuánto te pagaron ya y lo que te cuesta esa venta (material, traslados…). La app te dice cuánto te queda limpio. Si te quedan a deber, se anota sola en «Me deben».
 - **Deudas → Me deben**: toca a la persona y luego «Ya me pagó todo» o «Me dio una parte».
 - **Deudas → Yo debo**: lo que te prestaron (no cuenta como ingreso ni el pago como gasto) o lo que te fiaron (cada pago cuenta como gasto de su categoría). Puede ser a plazos; Inicio te avisa los pagos de la semana.
 - **Viajes**: crea un viaje con sus monedas. «Cambié dinero» guarda tu tipo de cambio real; los gastos en euros, dólares, etc. valen lo que te costó esa moneda. Con tarjeta anotas lo que te cobró el banco (o se estima y luego lo corriges). «Dividir» anota tu parte como gasto y la de cada amigo en «Me deben».
-- **Mover**: retiros del cajero, depósitos o «me pagué del negocio». No cuentan como gasto.
+- **Mover**: retiros del cajero, depósitos, pagar tu tarjeta o «me pagué del negocio». No cuentan como gasto.
 - **Resumen**: a dónde se fue tu dinero cada mes y cómo va el negocio.
 - **Deshacer**: después de guardar o borrar aparece «Deshacer» unos segundos.
 
@@ -31,6 +32,7 @@ Para recuperarlo en otro teléfono: instala la app → Ajustes → **Restaurar u
 - Leer tickets automáticamente: es la fase 2.
 - Bloqueo con Face ID: solo PIN de 4 números, que tapa la pantalla pero no cifra los datos.
 - Cada costo de una venta sale de la misma cuenta que la venta.
+- Meses sin intereses ni el cálculo de intereses de la tarjeta: solo te dice cuánto pagar para no generarlos.
 - Tipos de cambio de internet: las divisas valen lo que te costaron, no el precio del día.
 - Cambiar la moneda principal no convierte los montos; solo cambia el símbolo.
 
