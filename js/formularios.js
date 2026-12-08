@@ -148,6 +148,19 @@ export function abrirMovimiento(m) {
 /** Monedas que se ofrecen al capturar (principal + viaje + las que tienes + la del movimiento). */
 const sugeridas = (extra = []) => monedasDisponibles(extra);
 
+// Al guardar un gasto nuevo: ¿lo pagaste solo por ti o alguien te debe una parte? Devuelve 'mio', 'dividir' o null (lo cerraste).
+function preguntarSiEsTuyo(montoTexto) {
+  return new Promise(resolver => {
+    let r = null;
+    abrirHoja(cerrar => h('div', { class: 'confirmar' },
+      h('h2', null, '¿Es todo tuyo?'),
+      h('p', null, `¿Los ${montoTexto} fueron solo para ti, o pagaste también lo de alguien más?`),
+      h('button', { class: 'btn primario', onClick: () => { r = 'mio'; cerrar(); } }, 'Sí, todo mío'),
+      h('button', { class: 'btn secundario', onClick: () => { r = 'dividir'; cerrar(); } }, 'No, alguien me debe una parte')),
+    { alCerrar: () => resolver(r) });
+  });
+}
+
 function formRapido(tipo) {
   return (existente, cerrar, opciones = {}) => {
     const ed = !!existente;
@@ -280,7 +293,9 @@ function formRapido(tipo) {
     });
     const nodoFecha = chipFecha(fecha, v => { fecha = v; });
     const nodoFoto = chipFoto(foto);
-    function abrirDivision() {
+    // guardarAlListo: viene de la pregunta «¿Es todo tuyo?»; al tocar «Listo» con alguien anotado, se guarda el gasto.
+    function abrirDivision(guardarAlListo) {
+      const alListo = () => { pintarFilaDivisa(); if (guardarAlListo === true && division.personas.length) alGuardar(); };
       abrirHoja(cerrarD => {
         const cont = h('div', { class: 'form' });
         const nuevo = h('input', { type: 'text', placeholder: 'Nombre', list: 'dl-personas-div', maxlength: 40, autocapitalize: 'words', enterkeyhint: 'done' });
@@ -297,7 +312,8 @@ function formRapido(tipo) {
           const otros = division.modo === 'iguales' ? iguales.slice(1) : division.personas.map(p => aCentavos(division.montos[p] || '0') || 0);
           const mia = total - otros.reduce((t, x) => t + x, 0);
           llenar(cont,
-            barraHoja('Dividir el gasto', cerrarD, h('button', { class: 'btn-texto', onClick: () => { cerrarD(); pintarFilaDivisa(); } }, 'Listo')),
+            barraHoja('Dividir el gasto', cerrarD, h('button', { class: 'btn-texto', onClick: () => { cerrarD(); alListo(); } }, guardarAlListo === true && n > 0 ? 'Guardar' : 'Listo')),
+            guardarAlListo === true && n === 0 && h('p', { class: 'tenue' }, '¿Quién te debe una parte? Escribe su nombre y toca «＋ Agregar».'),
             h('p', { class: 'tenue' }, `Total: ${fmt(total, { moneda })}. Tú pagaste todo; lo de cada quien se anota en «Me deben».`),
             datalistPersonas('dl-personas-div'),
             h('div', { class: 'fila-controles' }, nuevo, h('button', { type: 'button', class: 'btn chico', onClick: agregar }, '＋ Agregar')),
@@ -329,6 +345,7 @@ function formRapido(tipo) {
       }
       pintarMonto();
     }
+    let preguntado = false; // «¿Es todo tuyo?» se pregunta una sola vez por gasto
     async function alGuardar() {
       const montoC = aCentavos(texto || '0');
       if (!(montoC > 0)) return aviso('Escribe el monto.');
@@ -353,6 +370,14 @@ function formRapido(tipo) {
           Object.assign(m, { moneda, montoC, cuenta: pago.slice(4) });
           if (!tasa()) m.tasa = t;
         }
+      }
+      if (!ed && tipo === 'gasto' && usaDeudas() && !division.personas.length && !preguntado) {
+        guardarBtn.disabled = true; // evita abrir la pregunta dos veces con doble toque
+        const r = await preguntarSiEsTuyo(fmt(montoC, { moneda }));
+        guardarBtn.disabled = false;
+        if (!r) return;
+        preguntado = true;
+        if (r === 'dividir') return abrirDivision(true);
       }
       guardarBtn.disabled = true;
       const { fotoId, ops } = opsFoto(foto);

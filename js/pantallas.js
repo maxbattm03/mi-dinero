@@ -18,7 +18,7 @@ import { cuentasDe, nombreCuenta, abrirCuentas, abrirTarjeta } from './cuentas.j
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '2.4.0';
+export const VERSION_APP = '2.5.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------

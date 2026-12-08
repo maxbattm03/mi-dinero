@@ -1,6 +1,6 @@
 // Modo sin internet: guarda todos los archivos de la app la primera vez y los sirve desde el teléfono.
 // Al cambiar cualquier archivo de la app, sube VERSION para que el teléfono descargue la nueva versión.
-const VERSION = 'mi-dinero-2.4.0';
+const VERSION = 'mi-dinero-2.5.0';
 const ARCHIVOS = [
   './',
   './index.html',
