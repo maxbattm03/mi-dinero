@@ -4,7 +4,7 @@ import { estado, guardarConDeshacer, ajuste, fijarAjuste, categoria, alCambiar }
 import { aCentavos, fmt, aTextoMonto, conMiles, hoy, uid, fechaAmigable, fechaCorta, diasEntre, sumarMesesAFecha } from './dinero.js';
 import {
   BOLSAS, frecuencias, estadoTarjeta, movimientosDeVenta, deudaDeVenta, deudasDeCostos, pendientesDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
-  agruparPorPersona, clavePersona, repartirPago, enVista, esYoDebo, estadoPlazos, FRECUENCIAS, partesIguales, dividirGasto,
+  agruparPorPersona, clavePersona, repartirPago, enVista, esYoDebo, estadoPlazos, FRECUENCIAS, partesIguales, dividirGasto, movimientosMSI, avanceMSI,
 } from './calc.js';
 import { MONEDAS, infoMoneda, monedaBase, esBase, simbolo, textoTasa } from './monedas.js';
 import { tasaActual, listaTenencias, valuarDivisas } from './divisas.js';
@@ -135,12 +135,44 @@ export function abrirMovimiento(m) {
     if (v) return abrirCaptura('venta', v);
   }
   if (m.deudaId && estado.deudas.some(d => d.id === m.deudaId)) return abrirDeuda(m.deudaId);
+  if (m.msi) {
+    const compra = m.tipo === 'compra-msi' ? m : estado.movimientos.find(x => x.id === m.msi.id);
+    if (compra) return abrirCompraMSI(compra);
+  }
   if (m.tipo === 'cambio') return abrirCaptura('cambio', m);
   if (m.tipo === 'transferencia') return abrirCaptura('mover', m);
   if (m.inversionId) return import('./inversiones.js').then(x => (estado.inversiones.some(i => i.id === m.inversionId) ? x.abrirInversion(m.inversionId) : abrirAjusteExistente(m)));
   if (m.tipo === 'ajuste') return abrirAjusteExistente(m);
   if (m.tipo === 'gasto' || m.tipo === 'ingreso') return abrirCaptura(m.tipo, m);
   return abrirAjusteExistente(m);
+}
+
+// ---------- Compra a meses sin intereses ----------
+export function abrirCompraMSI(compra) {
+  abrirHoja(cerrar => {
+    const cont = h('div', { class: 'detalle-deuda' });
+    const pintar = () => {
+      const c = estado.movimientos.find(x => x.id === compra.id);
+      if (c?.tipo !== 'compra-msi') return cerrar(); // la borraste o la pasaste a contado
+      const a = avanceMSI(c);
+      const cat = categoria(c.categoriaId);
+      llenar(cont,
+        barraHoja(`${cat?.icono ?? '💳'} ${c.nota || cat?.nombre || 'Compra a meses'}`, cerrar,
+          h('button', { class: 'btn-texto', onClick: () => abrirCaptura('gasto', c) }, 'Editar')),
+        h('div', { class: 'deuda-cabeza' },
+          h('p', { class: 'grande' }, `${fmt(c.montoC)} a ${a.meses} meses`),
+          barraProgreso(a.cobradas / a.meses, 'var(--azul)'),
+          h('p', { class: 'tenue' }, `${a.cobradas} de ${a.meses} mensualidades de ${fmt(a.mensualidad)} · faltan ${fmt(a.falta)}`),
+          h('p', { class: 'tenue' }, `${nombreCuenta(c.bolsa, c.cuenta)} · compra del ${fechaCorta(c.fecha)}`)),
+        h('div', { class: 'lista grupo' }, a.cuotas.map(q => h('div', { class: 'fila-mov estatica' },
+          h('span', { class: 'icono-cat' }, q.fecha <= hoy() ? '✅' : '🗓️'),
+          h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, `Mensualidad ${q.n} de ${a.meses}`), h('span', { class: 'fila-sub' }, fechaCorta(q.fecha))),
+          h('span', { class: 'fila-monto neg' }, fmt(q.montoC))))));
+    };
+    const quitar = alCambiar(() => { if (cont.isConnected) pintar(); else quitar(); });
+    pintar();
+    return cont;
+  }, { completa: true });
 }
 
 // ---------- Gasto / ingreso (teclado numérico, 3 toques) ----------
@@ -182,6 +214,8 @@ function formRapido(tipo) {
     let viajeId = ed ? existente.viajeId ?? null : opciones.viajeId ?? (tipo === 'gasto' ? viaje?.id ?? null : null);
     const viajeDe = () => estado.viajes.find(v => v.id === viajeId) ?? viaje;
     const division = { personas: [], modo: 'iguales', montos: {} };
+    // Meses sin intereses: solo gastos en moneda principal con tarjeta de crédito. 0 = de contado.
+    let msi = ed && existente.tipo === 'compra-msi' ? existente.msi.meses : 0;
     const foto = { id: existente?.fotoId ?? null, nueva: null, quitada: false };
 
     const monto = h('div', { class: `monto-grande ${tipo}`, 'aria-live': 'polite' });
@@ -199,6 +233,8 @@ function formRapido(tipo) {
 
     const tasa = () => tasaActual(valuacion(), moneda);
     const extranjera = () => !esBase(moneda);
+    const esCredito = () => tipo === 'gasto' && !extranjera() && !!cuenta && infoCuenta(bolsa, cuenta).tipo === 'credito';
+    const aMeses = () => msi > 1 && esCredito() && !division.personas.length;
 
     function pintarMonto() {
       monto.textContent = simbolo(moneda || undefined) + conMiles(texto || '0');
@@ -206,7 +242,11 @@ function formRapido(tipo) {
       guardarBtn.disabled = !(c > 0 && categoriaId && cuentaElegida());
       // Equivalencia en moneda principal y, si hace falta, el cobro de la tarjeta o el tipo de cambio.
       // La estructura solo se rehace si cambia el caso; así los campos no pierden el cursor al escribir.
-      if (!extranjera()) { claveLinea = ''; llenar(lineaDivisa); return; }
+      if (!extranjera()) {
+        claveLinea = '';
+        llenar(lineaDivisa, aMeses() && c > 0 && h('small', { class: 'tenue' }, `${msi} mensualidades de ${fmt(partesIguales(c, msi)[0])} · cada mes cuenta como gasto`));
+        return;
+      }
       const t = tasa();
       const manual = aCentavos(tasaManual.input.value) / 100;
       const usar = t || (manual > 0 ? manual : 0);
@@ -252,7 +292,9 @@ function formRapido(tipo) {
         muestraMoneda && selectMoneda(moneda, x => { moneda = x; if (x && !esBase(x) && tipo === 'gasto') fijarAjuste('ultimaMonedaViaje', x); pintarFilaDivisa(); pintarCuenta(); pintarMonto(); }, sugeridas([moneda])),
         v && h('button', { type: 'button', class: `chip chip-viaje ${viajeId ? 'activo-chip' : ''}`, onClick: () => { viajeId = viajeId ? null : v.id; pintarFilaDivisa(); } },
           viajeId ? `${v.emoji || '✈️'} ${v.nombre}` : `${v.emoji || '✈️'} Fuera del viaje`),
-        tipo === 'gasto' && !ed && usaDeudas() && h('button', { type: 'button', class: `chip ${division.personas.length ? 'activo-chip' : ''}`, onClick: abrirDivision },
+        esCredito() && !division.personas.length && h('button', { type: 'button', class: `chip ${aMeses() ? 'activo-chip' : ''}`, onClick: abrirMeses },
+          aMeses() ? `📆 ${msi} MSI` : '📆 A meses'),
+        tipo === 'gasto' && !ed && usaDeudas() && !aMeses() && h('button', { type: 'button', class: `chip ${division.personas.length ? 'activo-chip' : ''}`, onClick: abrirDivision },
           division.personas.length ? `➗ Con ${division.personas.length}` : '➗ Dividir'),
         nodoFoto,
         chipNota);
@@ -272,7 +314,7 @@ function formRapido(tipo) {
       return ajuste('recordarCuenta', false) && ops.some(o => o.valor === ult) ? ult : null;
     }
     const cuentaElegida = () => (extranjera() ? !!pago : !!cuenta);
-    const selCuenta = selectorCuenta(bolsa, cuenta, v => { if (extranjera()) pago = v; else cuenta = v; vibrar(); pintarMonto(); },
+    const selCuenta = selectorCuenta(bolsa, cuenta, v => { if (extranjera()) pago = v; else cuenta = v; vibrar(); pintarFilaDivisa(); pintarMonto(); },
       { etiqueta: tipo === 'gasto' ? 'Sale de' : 'Entra a' });
     function pintarCuenta() {
       if (extranjera()) {
@@ -293,6 +335,19 @@ function formRapido(tipo) {
     });
     const nodoFecha = chipFecha(fecha, v => { fecha = v; });
     const nodoFoto = chipFoto(foto);
+    function abrirMeses() {
+      abrirHoja(cerrarM => {
+        const total = aCentavos(texto || '0') || 0;
+        return h('div', { class: 'form' },
+          barraHoja('¿A cuántos meses?', cerrarM),
+          h('p', { class: 'tenue' }, 'Meses sin intereses: la tarjeta queda debiendo el total, pero cada mes solo te cobra la mensualidad y solo esa cuenta como gasto de ese mes.'),
+          h('div', { class: 'lista grupo' }, [0, 3, 6, 9, 12, 18, 24].map(n => h('button', {
+            class: `fila-mov ${n === msi || (!n && msi < 2) ? 'sel-fila' : ''}`,
+            onClick: () => { msi = n; cerrarM(); pintarFilaDivisa(); pintarMonto(); },
+          }, h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, n ? `${n} meses` : 'De contado (un solo pago)')),
+          n > 0 && total > 0 && h('span', { class: 'fila-monto' }, `${fmt(partesIguales(total, n)[0])} al mes`)))));
+      });
+    }
     // guardarAlListo: viene de la pregunta «¿Es todo tuyo?»; al tocar «Listo» con alguien anotado, se guarda el gasto.
     function abrirDivision(guardarAlListo) {
       const alListo = () => { pintarFilaDivisa(); if (guardarAlListo === true && division.personas.length) alGuardar(); };
@@ -371,7 +426,7 @@ function formRapido(tipo) {
           if (!tasa()) m.tasa = t;
         }
       }
-      if (!ed && tipo === 'gasto' && usaDeudas() && !division.personas.length && !preguntado) {
+      if (!ed && tipo === 'gasto' && usaDeudas() && !division.personas.length && !aMeses() && !preguntado) {
         guardarBtn.disabled = true; // evita abrir la pregunta dos veces con doble toque
         const r = await preguntarSiEsTuyo(fmt(montoC, { moneda }));
         guardarBtn.disabled = false;
@@ -383,7 +438,21 @@ function formRapido(tipo) {
       const { fotoId, ops } = opsFoto(foto);
       m.fotoId = fotoId;
       let msj = ed ? 'Cambios guardados' : `${tipo === 'gasto' ? 'Gasto' : 'Ingreso'} de ${fmt(montoC, { moneda })} guardado`;
-      if (!ed && division.personas.length) {
+      // Al editar una compra a meses se rehacen sus mensualidades.
+      const cuotasViejas = ed && existente.tipo === 'compra-msi' ? estado.movimientos.filter(x => x.msi?.id === existente.id && x.tipo === 'gasto') : [];
+      delete m.msi;
+      if (aMeses()) {
+        const compra = { ...m, tipo: 'compra-msi', msi: { meses: msi } };
+        delete compra.divididoCon;
+        const cuotas = movimientosMSI(compra);
+        const nuevas = new Set(cuotas.map(x => x.id));
+        for (const x of cuotasViejas) if (!nuevas.has(x.id)) ops.push({ tienda: 'movimientos', borrar: x.id });
+        ops.push({ tienda: 'movimientos', poner: compra }, ...cuotas.map(x => ({ tienda: 'movimientos', poner: x })));
+        if (!ed) msj = `Compra a ${msi} meses: ${fmt(cuotas[0].montoC)} al mes`;
+      } else if (cuotasViejas.length) {
+        for (const x of cuotasViejas) ops.push({ tienda: 'movimientos', borrar: x.id });
+        ops.push({ tienda: 'movimientos', poner: m });
+      } else if (!ed && division.personas.length) {
         const amigos = division.personas.map((p, i) => ({
           persona: p, montoC: division.modo === 'iguales' ? partesIguales(montoC, division.personas.length + 1)[i + 1] : aCentavos(division.montos[p] || '0') || 0,
         })).filter(a => a.montoC > 0);
@@ -405,6 +474,7 @@ function formRapido(tipo) {
     }
     async function borrar() {
       const ops = [{ tienda: 'movimientos', borrar: existente.id }];
+      if (existente.tipo === 'compra-msi') ops.push(...estado.movimientos.filter(x => x.msi?.id === existente.id && x.tipo === 'gasto').map(x => ({ tienda: 'movimientos', borrar: x.id })));
       if (existente.fotoId) ops.push({ tienda: 'fotos', borrar: existente.fotoId });
       const deudasGrupo = existente.grupoId ? estado.deudas.filter(d => d.grupoId === existente.grupoId) : [];
       if (deudasGrupo.length) {
@@ -427,6 +497,7 @@ function formRapido(tipo) {
       selCuenta,
       filaDivisa,
       grid,
+      ed && existente.tipo === 'compra-msi' && h('small', { class: 'tenue centro' }, `Compra a meses. Si cambias el monto, los meses o la fecha, se rehacen las mensualidades.`),
       ed && existente.divididoCon?.length && h('small', { class: 'tenue centro' }, `Dividido con ${nombresJuntos(existente.divididoCon)}. Aquí solo está tu parte; lo de ellos está en Deudas.`),
       nota,
       teclado,

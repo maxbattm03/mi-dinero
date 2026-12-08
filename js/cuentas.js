@@ -1,6 +1,6 @@
 // Cuentas con nombre (efectivo, débito/banco y tarjetas de crédito) por bolsa: selector y Ajustes → Cuentas y tarjetas.
 import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, campo, campoDinero, interruptor } from './ui.js';
-import { estado, ajuste, guardar, guardarConDeshacer, fijarAjuste, alCambiar } from './estado.js';
+import { estado, ajuste, guardar, guardarConDeshacer, fijarAjuste, alCambiar, categoria } from './estado.js';
 import { CUENTAS, BOLSAS, TIPOS_CUENTA, claveCuenta, saldos, estadoTarjeta } from './calc.js';
 import { fmt, aCentavos, aTextoMonto, hoy, uid, fechaCorta } from './dinero.js';
 import { tieneNegocio, valuacion } from './modulos.js';
@@ -237,7 +237,14 @@ export function abrirTarjeta(c) {
           e.pago && h('p', { class: e.pago.dias <= 3 && e.pago.paraNoIntereses ? 'neg' : 'tenue' },
             e.pago.paraNoIntereses ? `Para no generar intereses paga ${fmt(e.pago.paraNoIntereses)} antes del ${fechaCorta(e.pago.fecha)} (corte del ${fechaCorta(e.pago.corte)}).`
               : `Ya cubriste tu corte del ${fechaCorta(e.pago.corte)}. Siguiente pago: ${fechaCorta(e.pago.fecha)}.`),
-          !e.pago && h('p', { class: 'tenue' }, 'Pon el día de corte y de pago (Editar) para saber cuánto pagar y cuándo.')),
+          !e.pago && h('p', { class: 'tenue' }, 'Pon el día de corte y de pago (Editar) para saber cuánto pagar y cuándo.'),
+          e.msi?.porCobrar > 0 && h('p', { class: 'tenue' }, `De lo que debes, ${fmt(e.msi.porCobrar)} son mensualidades que aún no te cobran.`)),
+        e.msi && h('h3', { class: 'titulo-chico' }, '📆 Meses sin intereses'),
+        e.msi && h('div', { class: 'lista grupo' }, e.msi.compras.filter(x => x.falta > 0).concat(e.msi.compras.filter(x => x.falta === 0)).map(x => h('button', {
+          class: 'fila-mov', onClick: () => import('./formularios.js').then(f => f.abrirCompraMSI(x.m)),
+        }, h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, x.m.nota || categoria(x.m.categoriaId)?.nombre || 'Compra'),
+          h('span', { class: 'fila-sub' }, x.falta ? `${x.cobradas} de ${x.meses} · ${fmt(x.mensualidad)} al mes` : `Terminada (${x.meses} meses)`)),
+        h('span', { class: `fila-monto ${x.falta ? 'neg' : 'tenue'}` }, x.falta ? `faltan ${fmt(x.falta)}` : fmt(x.m.montoC))))),
         e.deuda > 0 && h('button', { class: 'btn primario ancho', onClick: () => import('./formularios.js').then(f => f.abrirCaptura('mover', null, { pagarTarjeta: reg, fijo: true, titulo: 'Pagar tarjeta' })) }, '💳 Pagar la tarjeta'));
     };
     const quitar = alCambiar(() => { if (cont.isConnected) pintar(); else quitar(); });

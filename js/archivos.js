@@ -51,7 +51,7 @@ export async function leerRespaldo(bytes) {
 const TIPO_MOV = {
   gasto: 'Gasto', ingreso: 'Ingreso', transferencia: 'Movimiento entre cuentas', prestamo: 'Préstamo dado', reembolso: 'Préstamo devuelto',
   ajuste: 'Ajuste de saldo', cambio: 'Cambio de moneda', 'prestamo-recibido': 'Préstamo recibido', 'pago-prestamo': 'Pago de préstamo',
-  inversion: 'Dinero a inversión', 'retiro-inversion': 'Retiro de inversión',
+  inversion: 'Dinero a inversión', 'retiro-inversion': 'Retiro de inversión', 'compra-msi': 'Compra a meses (cargo a la tarjeta)',
 };
 const ORIGEN_DEUDA = { venta: 'Venta', prestamo: 'Préstamo', otro: 'Otro', dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado o proveedor', costo: 'Costo de una venta' };
 let nombresCuenta = new Map();
@@ -89,9 +89,9 @@ export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [
     filas: movs.filter(m => m.tipo !== 'valor-inversion').map(m => {
       const divisa = !esBase(m.moneda) ? [m.moneda, pesos(Math.abs(m.montoC))] : m.original ? [m.original.moneda, pesos(m.original.montoC)] : [B, pesos(Math.abs(m.montoC))];
       const enBase = m.tipo === 'cambio' ? (esBase(m.moneda) ? m.montoC : val.valores.get(m.id) ?? 0) : valorBase(m, val);
-      const nota = [m.nota, m.estimado ? 'cobro estimado' : ''].filter(Boolean).join(' · ');
+      const nota = [m.nota, m.estimado ? 'cobro estimado' : '', m.msi?.n ? `mensualidad ${m.msi.n} de ${m.msi.de}` : '', m.msi?.meses ? `${m.msi.meses} meses sin intereses` : ''].filter(Boolean).join(' · ');
       return [
-        m.fecha, TIPO_MOV[m.tipo] || m.tipo, cat.get(m.categoriaId)?.nombre ?? '', nomBolsa(m.bolsa), nomCuenta(m.cuenta, m.bolsa),
+        m.fecha, TIPO_MOV[m.tipo] || m.tipo, cat.get(m.categoriaId)?.nombre ?? '', nomBolsa(m.bolsa), nomCuenta(m.msi?.cuenta ?? m.cuenta, m.bolsa),
         ...(hayDivisas ? divisa : []), pesos(Math.abs(enBase)), pesos(deltaVista(m, 'todo')),
         destino(m), viaje.get(m.viajeId)?.nombre ?? '', nota, m.fotoId ? 'Sí' : '',
       ];

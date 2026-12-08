@@ -77,6 +77,7 @@ export function efectos(m) {
   const base = { cuenta: m.cuenta, bolsa: m.bolsa, moneda: m.moneda || '' };
   switch (m.tipo) {
     case 'gasto':
+    case 'compra-msi': // compra a meses: la tarjeta queda debiendo el total desde ese día
     case 'prestamo':
     case 'pago-prestamo':
       return [{ ...base, delta: -m.montoC }];
@@ -105,7 +106,7 @@ export function efectos(m) {
 }
 
 /** Tipos que mueven dinero pero no son ni gasto ni ingreso. */
-export const NEUTROS = new Set(['transferencia', 'prestamo', 'reembolso', 'ajuste', 'cambio', 'prestamo-recibido', 'pago-prestamo', 'inversion', 'retiro-inversion', 'valor-inversion']);
+export const NEUTROS = new Set(['transferencia', 'prestamo', 'reembolso', 'ajuste', 'cambio', 'prestamo-recibido', 'pago-prestamo', 'inversion', 'retiro-inversion', 'valor-inversion', 'compra-msi']);
 
 /** Saldos en la moneda principal. Las divisas se ven aparte (divisas.js → listaTenencias). */
 export function saldos(movs) {
@@ -172,11 +173,46 @@ export function estadoTarjeta(c, movs, referencia = hoy()) {
     if (fechaPago < referencia) fechaPago = fechaConDia(sumarMeses(mesDe(referencia), 1), c.diaPago);
     let corte = fechaConDia(mesDe(fechaPago), c.diaCorte);
     if (corte >= fechaPago) corte = fechaConDia(sumarMeses(mesDe(fechaPago), -1), c.diaCorte);
-    const alCorte = deltas.filter(x => x.fecha <= corte).reduce((t, x) => t + x.delta, 0);
+    // Las mensualidades de compras a meses que aún no te cobran no entran en el pago de este corte.
+    const alCorte = deltas.filter(x => x.fecha <= corte).reduce((t, x) => t + x.delta, 0) + msiPorCobrar(c, movs, corte);
     const pagadoDespues = deltas.filter(x => x.fecha > corte && x.delta > 0).reduce((t, x) => t + x.delta, 0);
     out.pago = { fecha: fechaPago, corte, deudaAlCorte: Math.max(0, -alCorte), paraNoIntereses: Math.max(0, -alCorte - pagadoDespues), dias: diasEntre(referencia, fechaPago) };
   }
+  const compras = comprasMSI(c, movs);
+  if (compras.length) out.msi = { porCobrar: msiPorCobrar(c, movs, referencia), compras: compras.map(m => ({ m, ...avanceMSI(m, referencia) })) };
   return out;
+}
+
+// ---------- Meses sin intereses ----------
+// Una compra a meses se guarda como un movimiento 'compra-msi' (carga el total a la tarjeta; no cuenta como gasto)
+// más una mensualidad por mes: tipo 'gasto' sin cuenta (cuenta en el resumen de su mes, pero no mueve dinero).
+/** Mensualidades de una compra: la primera el día de la compra y luego el mismo día de cada mes. */
+export function cuotasMSI(compra) {
+  const dia = Number(compra.fecha.slice(8, 10));
+  return partesIguales(compra.montoC, compra.msi.meses)
+    .map((montoC, i) => ({ n: i + 1, montoC, fecha: fechaConDia(sumarMeses(mesDe(compra.fecha), i), dia) }));
+}
+/** Los gastos mensuales que genera una compra a meses. */
+export function movimientosMSI(compra) {
+  const de = compra.msi.meses;
+  return cuotasMSI(compra).map(q => ({
+    id: `${compra.id}-m${q.n}`, tipo: 'gasto', montoC: q.montoC, fecha: q.fecha, categoriaId: compra.categoriaId, bolsa: compra.bolsa,
+    nota: compra.nota || '', cuenta: null, msi: { id: compra.id, n: q.n, de, cuenta: compra.cuenta },
+    ...(compra.viajeId ? { viajeId: compra.viajeId } : {}), creado: (compra.creado || 0) + q.n,
+  }));
+}
+export function comprasMSI(c, movs) {
+  return movs.filter(m => m.tipo === 'compra-msi' && m.bolsa === c.bolsa && m.cuenta === c.cuenta);
+}
+/** Mensualidades que a esa fecha el banco todavía no te cobra (de compras hechas hasta esa fecha). */
+export function msiPorCobrar(c, movs, fecha) {
+  return comprasMSI(c, movs).filter(m => m.fecha <= fecha)
+    .reduce((t, m) => t + cuotasMSI(m).filter(q => q.fecha > fecha).reduce((s, q) => s + q.montoC, 0), 0);
+}
+export function avanceMSI(compra, referencia = hoy()) {
+  const cuotas = cuotasMSI(compra);
+  const cobradas = cuotas.filter(q => q.fecha <= referencia);
+  return { meses: cuotas.length, cobradas: cobradas.length, falta: cuotas.slice(cobradas.length).reduce((t, q) => t + q.montoC, 0), mensualidad: cuotas[0]?.montoC ?? 0, cuotas };
 }
 
 /** Tarjetas con pago en los próximos `dias` y algo por pagar. */

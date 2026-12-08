@@ -314,3 +314,40 @@ test('v2.4: venta con costo que se debe a un proveedor', async () => {
   assert.equal(d2[0].montoC, 70000);
   assert.equal(d2[0].id, dp.id);
 });
+
+test('v2.6: compra a meses sin intereses', async () => {
+  const { estadoTarjeta, movimientosMSI, avanceMSI } = await import('../js/calc.js');
+  const tc = { id: 'personal|tc', bolsa: 'personal', cuenta: 'tc', tipo: 'credito', limiteC: 2000000, diaCorte: 20, diaPago: 10 };
+  // Laptop de $12,000 a 12 MSI el 8 de diciembre con la tarjeta (corte 20, pago 10).
+  const compra = { id: 'c1', tipo: 'compra-msi', montoC: 1200000, fecha: '2026-12-08', bolsa: 'personal', cuenta: 'tc', categoriaId: 'compras', nota: 'Laptop', msi: { meses: 12 }, creado: 1 };
+  const cuotas = movimientosMSI(compra);
+  assert.equal(cuotas.length, 12);
+  assert.deepEqual(cuotas.slice(0, 3).map(q => q.fecha), ['2026-12-08', '2027-01-08', '2027-02-08']);
+  assert.equal(cuotas.reduce((t, q) => t + q.montoC, 0), 1200000);
+  const movs = [compra, ...cuotas];
+  // Gasto del mes: solo la mensualidad; la compra no cuenta como gasto.
+  assert.equal(resumenMes(movs, '2026-12').gastos, 100000);
+  assert.equal(resumenMes(movs, '2027-01').gastos, 100000);
+  // La tarjeta debe el total (y baja el disponible) pero el corte solo pide la mensualidad.
+  let e = estadoTarjeta(tc, movs, '2026-12-21');
+  assert.equal(e.deuda, 1200000);
+  assert.equal(e.disponible, 800000);
+  assert.equal(e.pago.corte, '2026-12-20');
+  assert.equal(e.pago.paraNoIntereses, 100000);
+  assert.equal(e.msi.porCobrar, 1100000);
+  // Pagas la mensualidad el 5 de enero: ya no debes nada para este corte. En el corte de enero, otra mensualidad.
+  movs.push({ id: 'p1', tipo: 'transferencia', montoC: 100000, fecha: '2027-01-05', bolsa: 'personal', cuenta: 'banco', bolsaDestino: 'personal', cuentaDestino: 'tc', creado: 99 });
+  e = estadoTarjeta(tc, movs, '2027-01-06');
+  assert.equal(e.pago.paraNoIntereses, 0);
+  e = estadoTarjeta(tc, movs, '2027-01-21');
+  assert.equal(e.pago.paraNoIntereses, 100000);
+  assert.equal(e.deuda, 1100000);
+  // Un gasto normal de contado se suma completo al corte.
+  movs.push({ id: 'g1', tipo: 'gasto', montoC: 30000, fecha: '2027-01-15', bolsa: 'personal', cuenta: 'tc', categoriaId: 'comida', creado: 100 });
+  assert.equal(estadoTarjeta(tc, movs, '2027-01-21').pago.paraNoIntereses, 130000);
+  // Compra el día 31: las mensualidades caen el último día de los meses cortos.
+  const c31 = { ...compra, id: 'c2', fecha: '2027-01-31', msi: { meses: 3 }, montoC: 100000 };
+  assert.deepEqual(movimientosMSI(c31).map(q => [q.fecha, q.montoC]), [['2027-01-31', 33334], ['2027-02-28', 33333], ['2027-03-31', 33333]]);
+  const a = avanceMSI(compra, '2027-01-08');
+  assert.deepEqual([a.cobradas, a.falta, a.mensualidad], [2, 1000000, 100000]);
+});

@@ -18,7 +18,7 @@ import { cuentasDe, nombreCuenta, abrirCuentas, abrirTarjeta } from './cuentas.j
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '2.5.0';
+export const VERSION_APP = '2.6.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------
@@ -48,6 +48,11 @@ function describir(m) {
     if (m.nota) sub.push(m.nota);
     if (m.original) sub.push(`💳 ${fmt(m.original.montoC, { moneda: m.original.moneda })}${m.estimado ? ' (estimado)' : ''}`);
     if (m.divididoCon?.length) sub.push(`➗ tu parte`);
+    if (m.msi) sub.push(`📆 ${m.msi.n}/${m.msi.de}`);
+  } else if (m.tipo === 'compra-msi') {
+    icono = '💳'; color = cat?.color ?? GRIS;
+    titulo = `${m.nota || cat?.nombre || 'Compra'} a ${m.msi.meses} meses`;
+    sub.push('sin intereses · se cobra mes a mes');
   } else if (m.tipo === 'transferencia') {
     icono = '🔁';
     titulo = m.bolsa === m.bolsaDestino
@@ -69,7 +74,7 @@ function describir(m) {
     if (!m.cuenta) sub.push('solo anotado');
   }
   if (negocio && (m.tipo !== 'transferencia' || m.bolsa === m.bolsaDestino)) sub.push(BOLSAS[m.bolsa]?.nombre);
-  if (m.tipo !== 'transferencia' && m.tipo !== 'cambio') sub.push(nombreCuenta(m.bolsa, m.cuenta));
+  if (m.tipo !== 'transferencia' && m.tipo !== 'cambio') sub.push(nombreCuenta(m.bolsa, m.msi?.cuenta ?? m.cuenta));
   if (m.viajeId) sub.push(estado.viajes.find(v => v.id === m.viajeId)?.emoji || '✈️');
   return { icono, color, titulo, sub: sub.filter(Boolean).join(' · ') + (m.fotoId ? ' · 📎' : '') };
 }
@@ -142,8 +147,11 @@ function avisosInicio() {
   const dias = ult ? diasEntre(ult, hoy()) : null;
   const registrados = estado.movimientos.filter(m => m.tipo !== 'ajuste').length;
   if (registrados >= 5 && (ult === null || dias >= 7)) {
-    out.push(banner('💾', ult ? `Tu último respaldo fue hace ${dias} días` : 'Aún no tienes respaldo', 'Guárdalo en iCloud Drive para no perder nada si cambias de teléfono.',
-      h('button', { class: 'btn chico', onClick: hacerRespaldo }, 'Respaldar')));
+    // A partir de 14 días (o sin ningún respaldo y ya con 20 movimientos) el aviso se pone rojo: el teléfono es la única copia.
+    const urgente = ult ? dias >= 14 : registrados >= 20;
+    out.push(banner('💾', ult ? `Tu último respaldo fue hace ${dias} días` : 'Aún no tienes respaldo',
+      urgente ? 'Tus datos solo están en este teléfono. Si lo pierdes o se borra Safari, se pierden. Respalda ahora en iCloud Drive.' : 'Guárdalo en iCloud Drive para no perder nada si cambias de teléfono.',
+      h('button', { class: `btn chico ${urgente ? 'primario' : ''}`, onClick: hacerRespaldo }, 'Respaldar'), urgente ? 'aviso-fuerte' : ''));
   }
   return out;
 }
@@ -219,7 +227,7 @@ export function pantallaInicio() {
   const deudas = usaDeudas();
   const porCobrar = deudas ? totalPorCobrar(estado.deudas, estado.movimientos, vista) : 0;
   const debo = deudas ? totalQueDebo(estado.deudas, estado.movimientos, vista) : 0;
-  const recientes = estado.movimientos.filter(m => tocaVista(m, vista)).sort(ordenRecientes).slice(0, 20);
+  const recientes = estado.movimientos.filter(m => m.fecha <= hoy() && tocaVista(m, vista)).sort(ordenRecientes).slice(0, 20); // sin mensualidades futuras
   const viaje = viajeActual();
   const tabs = pestañasVisibles();
   const atajos = Object.keys(NOMBRE_SECCION).filter(t => ({ ventas: tieneNegocio(), deudas, viajes: usaViajes(), inversiones: usaInversiones() })[t] && !tabs.includes(t));
