@@ -1,8 +1,8 @@
 // Respaldo (ZIP con datos y fotos) y exportación a Excel. Funciones puras: reciben datos y devuelven bytes.
 import { crearZip, leerZip } from './zip.js';
 import { crearXlsx } from './xlsx.js';
-import { CUENTAS, BOLSAS, TIPOS_CUENTA, claveCuenta, estadoTarjeta, saldos, costosVenta, limpioVenta, estadoDeuda, resumenMes, deltaVista, esYoDebo, estadoPlazos, resumenViaje, FRECUENCIAS } from './calc.js';
-import { valuarDivisas, valorBase, divisasDeCuenta } from './divisas.js';
+import { CUENTAS, BOLSAS, TIPOS_CUENTA, claveCuenta, estadoTarjeta, saldos, costosVenta, limpioVenta, estadoDeuda, resumenMes, deltaVista, esYoDebo, estadoPlazos, resumenViaje, FRECUENCIAS, estadoInversion, tasaInversion } from './calc.js';
+import { valuarDivisas, valorBase, divisasDeCuenta, tasaActual } from './divisas.js';
 import { monedaBase, esBase } from './monedas.js';
 import { mesDe } from './dinero.js';
 
@@ -14,7 +14,7 @@ export function crearRespaldo(datos, fotos, ahora = new Date()) {
   const ajustes = (datos.ajustes || []).filter(a => !a.clave.startsWith('pin'));
   const json = {
     app: APP, version: 2, exportado: ahora.toISOString(),
-    categorias: datos.categorias, movimientos: datos.movimientos, ventas: datos.ventas, deudas: datos.deudas, viajes: datos.viajes || [], cuentas: datos.cuentas || [], ajustes,
+    categorias: datos.categorias, movimientos: datos.movimientos, ventas: datos.ventas, deudas: datos.deudas, viajes: datos.viajes || [], cuentas: datos.cuentas || [], inversiones: datos.inversiones || [], ajustes,
     fotos: fotos.map(f => ({ id: f.id, tipo: f.tipo, creado: f.creado, archivo: `fotos/${f.id}.${EXT[f.tipo] || 'bin'}` })),
   };
   return crearZip([
@@ -43,7 +43,7 @@ export async function leerRespaldo(bytes) {
     fotos.push({ id: f.id, tipo: f.tipo, creado: f.creado, datos: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
   }
   return {
-    contenido: { categorias: json.categorias, movimientos: json.movimientos, ventas: json.ventas, deudas: json.deudas, viajes: json.viajes || [], cuentas: json.cuentas || [], ajustes: json.ajustes || [], fotos },
+    contenido: { categorias: json.categorias, movimientos: json.movimientos, ventas: json.ventas, deudas: json.deudas, viajes: json.viajes || [], cuentas: json.cuentas || [], inversiones: json.inversiones || [], ajustes: json.ajustes || [], fotos },
     exportado: json.exportado, faltan,
   };
 }
@@ -51,6 +51,7 @@ export async function leerRespaldo(bytes) {
 const TIPO_MOV = {
   gasto: 'Gasto', ingreso: 'Ingreso', transferencia: 'Movimiento entre cuentas', prestamo: 'Préstamo dado', reembolso: 'Préstamo devuelto',
   ajuste: 'Ajuste de saldo', cambio: 'Cambio de moneda', 'prestamo-recibido': 'Préstamo recibido', 'pago-prestamo': 'Pago de préstamo',
+  inversion: 'Dinero a inversión', 'retiro-inversion': 'Retiro de inversión',
 };
 const ORIGEN_DEUDA = { venta: 'Venta', prestamo: 'Préstamo', otro: 'Otro', dividido: 'Gasto dividido', prestado: 'Me prestaron', fiado: 'Fiado o proveedor' };
 let nombresCuenta = new Map();
@@ -60,18 +61,20 @@ const pesos = c => Math.round(c) / 100;
 const porFecha = (a, b) => (a.fecha === b.fecha ? (a.creado || 0) - (b.creado || 0) : a.fecha < b.fecha ? -1 : 1);
 
 /** Arma las hojas del Excel a partir de los datos en memoria. Las hojas sin datos (ventas, yo debo, viajes) no se incluyen. */
-export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [], cuentas = [] }) {
+export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [], cuentas = [], inversiones = [] }) {
   const B = monedaBase();
   nombresCuenta = new Map(cuentas.map(c => [claveCuenta(c.bolsa, c.cuenta), c.nombre]));
   const cat = new Map(categorias.map(c => [c.id, c]));
   const viaje = new Map(viajes.map(v => [v.id, v]));
   const movs = [...movimientos].sort(porFecha);
+  const inversion = new Map(inversiones.map(i => [i.id, i]));
   const val = valuarDivisas(movs);
   const hayDivisas = movs.some(m => !esBase(m.moneda) || m.tipo === 'cambio' || m.original);
 
   const destino = m => {
     if (m.tipo === 'transferencia') return `${nomBolsa(m.bolsaDestino)} · ${nomCuenta(m.cuentaDestino, m.bolsaDestino)}`;
     if (m.tipo === 'cambio') return `${pesos(m.montoDestinoC)} ${m.monedaDestino || B} · ${nomBolsa(m.bolsaDestino)} · ${nomCuenta(m.cuentaDestino, m.bolsaDestino)}`;
+    if (m.tipo === 'inversion' || m.tipo === 'retiro-inversion') return `${inversion.get(m.inversionId)?.nombre ?? 'Inversión'} · ${pesos(m.montoInvC)} ${inversion.get(m.inversionId)?.moneda || B}${m.cuenta ? '' : ' (solo anotado)'}`;
     return '';
   };
   const hMovs = {
@@ -83,7 +86,7 @@ export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [
       { titulo: `Monto (${B})`, tipo: 'dinero', ancho: 14 }, { titulo: `Efecto en tu dinero (${B})`, tipo: 'dinero', ancho: 22 },
       { titulo: 'Destino', ancho: 26 }, { titulo: 'Viaje', ancho: 16 }, { titulo: 'Nota', ancho: 36 }, { titulo: 'Foto', ancho: 7 },
     ],
-    filas: movs.map(m => {
+    filas: movs.filter(m => m.tipo !== 'valor-inversion').map(m => {
       const divisa = !esBase(m.moneda) ? [m.moneda, pesos(Math.abs(m.montoC))] : m.original ? [m.original.moneda, pesos(m.original.montoC)] : [B, pesos(Math.abs(m.montoC))];
       const enBase = m.tipo === 'cambio' ? (esBase(m.moneda) ? m.montoC : val.valores.get(m.id) ?? 0) : valorBase(m, val);
       const nota = [m.nota, m.estimado ? 'cobro estimado' : ''].filter(Boolean).join(' · ');
@@ -107,6 +110,20 @@ export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [
         divisasDeCuenta(val, c.bolsa, c.cuenta).map(d => `${(d.qty / 100).toFixed(2)} ${d.moneda}`).join(' · ')];
     }),
   }];
+  if (inversiones.length) {
+    hojas.push({
+      nombre: 'Inversiones',
+      columnas: [{ titulo: 'Inversión', ancho: 22 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: 'Moneda', ancho: 8 }, { titulo: 'Metiste', tipo: 'numero', ancho: 12 },
+        { titulo: 'Sacaste', tipo: 'numero', ancho: 12 }, { titulo: 'Vale hoy', tipo: 'numero', ancho: 12 }, { titulo: 'Ganancia', tipo: 'numero', ancho: 12 },
+        { titulo: 'Rendimiento %', tipo: 'numero', ancho: 13 }, { titulo: 'Actualizado', tipo: 'fecha', ancho: 12 }, { titulo: `Vale hoy aprox. (${B})`, tipo: 'dinero', ancho: 18 }, { titulo: 'Estado', ancho: 10 }],
+      filas: inversiones.map(i => {
+        const e = estadoInversion(i, movs);
+        const t = tasaInversion(i, movs, esBase(i.moneda) ? 1 : tasaActual(val, i.moneda));
+        return [i.nombre, nomBolsa(i.bolsa), i.moneda || B, pesos(e.metido), pesos(e.sacado), pesos(e.valor), pesos(e.ganancia),
+          e.rendimiento == null ? '' : Math.round(e.rendimiento * 1000) / 10, e.ultimaAct ?? '', t ? pesos(Math.round(e.valor * t)) : '', i.archivada ? 'Oculta' : 'Activa'];
+      }),
+    });
+  }
   const vs = [...ventas].sort(porFecha);
   if (vs.length) {
     hojas.push({

@@ -89,6 +89,10 @@ export function efectos(m) {
         { ...base, delta: -m.montoC },
         { cuenta: m.cuentaDestino, bolsa: m.bolsaDestino, moneda: m.moneda || '', delta: m.montoC },
       ];
+    case 'inversion': // meter dinero a una inversión: sale de la cuenta (si no fue «solo anotar»)
+      return m.cuenta ? [{ ...base, delta: -m.montoC }] : [];
+    case 'retiro-inversion':
+      return m.cuenta ? [{ ...base, delta: m.montoC }] : [];
     case 'cambio':
       return [
         { ...base, delta: -m.montoC },
@@ -100,7 +104,7 @@ export function efectos(m) {
 }
 
 /** Tipos que mueven dinero pero no son ni gasto ni ingreso. */
-export const NEUTROS = new Set(['transferencia', 'prestamo', 'reembolso', 'ajuste', 'cambio', 'prestamo-recibido', 'pago-prestamo']);
+export const NEUTROS = new Set(['transferencia', 'prestamo', 'reembolso', 'ajuste', 'cambio', 'prestamo-recibido', 'pago-prestamo', 'inversion', 'retiro-inversion', 'valor-inversion']);
 
 /** Saldos en la moneda principal. Las divisas se ven aparte (divisas.js → listaTenencias). */
 export function saldos(movs) {
@@ -197,7 +201,10 @@ export function deltaDivisa(m, vista) {
 const hayDivisas = movs => movs.some(m => m.tipo === 'cambio' || !esBase(m.moneda));
 
 export function tocaVista(m, vista) {
-  return vista === 'todo' || efectos(m).some(e => e.bolsa === vista);
+  if (m.tipo === 'valor-inversion') return false; // actualizar el valor de una inversión no mueve dinero
+  if (vista === 'todo') return true;
+  const es = efectos(m);
+  return es.length ? es.some(e => e.bolsa === vista) : m.bolsa === vista;
 }
 
 /** Ingresos, gastos y gasto por categoría de un mes ('AAAA-MM'), en moneda principal. */
@@ -496,4 +503,53 @@ export function resumenViaje(v, movs, val = null, referencia = hoy()) {
     gastos: gastos.sort((a, b) => (a.fecha === b.fecha ? (b.creado || 0) - (a.creado || 0) : a.fecha < b.fecha ? 1 : -1)),
     estimados: gastos.filter(m => m.estimado).length,
   };
+}
+
+// ---------- Inversiones ----------
+// Movimientos: 'inversion' (metes), 'retiro-inversion' (sacas) y 'valor-inversion' (cuánto vale a esa fecha).
+// `montoInvC` va en la moneda de la inversión; `montoC`/`moneda`/`cuenta` son el lado de la cuenta (sin cuenta = solo anotado).
+
+const cronologico = (a, b) => (a.fecha === b.fecha ? (a.creado || 0) - (b.creado || 0) : a.fecha < b.fecha ? -1 : 1);
+
+/** Estado de una inversión, en su moneda: lo que metiste, sacaste, lo que vale hoy y la ganancia. */
+export function estadoInversion(inv, movs) {
+  const propios = movs.filter(m => m.inversionId === inv.id).sort(cronologico);
+  let metido = 0, sacado = 0, valor = 0, ultimaAct = null;
+  for (const m of propios) {
+    if (m.tipo === 'inversion') { metido += m.montoInvC; valor += m.montoInvC; }
+    else if (m.tipo === 'retiro-inversion') { sacado += m.montoInvC; valor -= m.montoInvC; }
+    else if (m.tipo === 'valor-inversion') { valor = m.montoInvC; ultimaAct = m.fecha; }
+  }
+  const neto = metido - sacado;
+  const ganancia = valor - neto;
+  return { metido, sacado, neto, valor, ganancia, rendimiento: neto > 0 ? ganancia / neto : null, ultimaAct, movs: propios };
+}
+
+/**
+ * Moneda principal por 1 unidad de la inversión. En pesos, 1.
+ * En divisa: lo que te costó meterla desde cuentas en pesos; si no, el tipo de cambio que la app conoce (`tasaConocida`); si no, el que escribiste.
+ */
+export function tasaInversion(inv, movs, tasaConocida = 0) {
+  if (esBase(inv.moneda)) return 1;
+  let base = 0, qty = 0;
+  for (const m of movs) {
+    if (m.inversionId === inv.id && m.tipo === 'inversion' && m.cuenta && esBase(m.moneda) && m.montoInvC > 0) { base += m.montoC; qty += m.montoInvC; }
+  }
+  if (qty > 0 && base > 0) return base / qty;
+  return tasaConocida || inv.tasa || 0;
+}
+
+/** Totales de las inversiones de la vista, en moneda principal. `tasaDe(moneda)` da el tipo de cambio conocido. */
+export function resumenInversiones(invs, movs, vista = 'todo', tasaDe = () => 0) {
+  let valor = 0, neto = 0, sinTasa = 0, n = 0;
+  for (const inv of invs) {
+    if (inv.archivada || !enVista(inv.bolsa, vista)) continue;
+    const e = estadoInversion(inv, movs);
+    const t = tasaInversion(inv, movs, esBase(inv.moneda) ? 1 : tasaDe(inv.moneda));
+    n++;
+    if (!t) { sinTasa++; continue; }
+    valor += Math.round(e.valor * t);
+    neto += Math.round(e.neto * t);
+  }
+  return { n, valor, neto, ganancia: valor - neto, sinTasa };
 }

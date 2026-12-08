@@ -20,6 +20,7 @@ Al abrirla por primera vez eliges tu moneda, si tienes negocio y qué secciones 
 - **Deudas → Me deben**: toca a la persona y luego «Ya me pagó todo» o «Me dio una parte».
 - **Deudas → Yo debo**: lo que te prestaron (no cuenta como ingreso ni el pago como gasto) o lo que te fiaron (cada pago cuenta como gasto de su categoría). Puede ser a plazos; Inicio te avisa los pagos de la semana.
 - **Viajes**: crea un viaje con sus monedas. «Cambié dinero» guarda tu tipo de cambio real; los gastos en euros, dólares, etc. valen lo que te costó esa moneda. Con tarjeta anotas lo que te cobró el banco (o se estima y luego lo corriges). «Dividir» anota tu parte como gasto y la de cada amigo en «Me deben».
+- **Inversiones** (Inicio → «📈 Inversiones»): agrega cada inversión (Cetes, cajita, acciones, cripto…), personal o del negocio y en su moneda. «Meter dinero» lo saca de una cuenta o solo lo anota (lo que ya tenías); «Sacar dinero» lo regresa a una cuenta. «Actualizar valor» cuando veas cuánto vale: la app te dice cuánto ganas o pierdes. Nada de esto cuenta como gasto ni ingreso. En Inicio ves lo invertido aparte y el total «Con inversiones».
 - **Mover**: retiros del cajero, depósitos, pagar tu tarjeta o «me pagué del negocio». No cuentan como gasto.
 - **Resumen**: a dónde se fue tu dinero cada mes y cómo va el negocio.
 - **Deshacer**: después de guardar o borrar aparece «Deshacer» unos segundos.

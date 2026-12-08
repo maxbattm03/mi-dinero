@@ -51,15 +51,18 @@ export function valuarDivisas(movs) {
     if (esBase(m.moneda)) continue;
     const k = claveTenencia(m.bolsa, m.cuenta, m.moneda);
     const explicito = m.tasa > 0 ? Math.round(m.montoC * m.tasa) : null;
+    if ((m.tipo === 'inversion' || m.tipo === 'retiro-inversion') && !m.cuenta) continue; // solo anotado
     switch (m.tipo) {
       case 'gasto':
       case 'prestamo':
       case 'pago-prestamo':
+      case 'inversion':
         valores.set(m.id, sacar(k, m.moneda, m.montoC, explicito));
         break;
       case 'ingreso':
       case 'reembolso':
-      case 'prestamo-recibido': {
+      case 'prestamo-recibido':
+      case 'retiro-inversion': {
         const v = explicito ?? Math.round(m.montoC * (tasas.get(m.moneda) ?? 0));
         meter(k, m.montoC, v);
         if (m.tasa > 0) tasas.set(m.moneda, m.tasa);

@@ -46,7 +46,7 @@ const etiquetaFecha = f => {
   return d === 0 ? 'Hoy' : d === 1 ? 'Ayer' : fechaCorta(f);
 };
 
-function chipFecha(valor, alCambiarFecha, icono = '📅 ') {
+export function chipFecha(valor, alCambiarFecha, icono = '📅 ') {
   const etiqueta = h('span', null, etiquetaFecha(valor));
   const input = h('input', {
     type: 'date', value: valor, 'aria-label': 'Fecha',
@@ -137,6 +137,7 @@ export function abrirMovimiento(m) {
   if (m.deudaId && estado.deudas.some(d => d.id === m.deudaId)) return abrirDeuda(m.deudaId);
   if (m.tipo === 'cambio') return abrirCaptura('cambio', m);
   if (m.tipo === 'transferencia') return abrirCaptura('mover', m);
+  if (m.inversionId) return import('./inversiones.js').then(x => (estado.inversiones.some(i => i.id === m.inversionId) ? x.abrirInversion(m.inversionId) : abrirAjusteExistente(m)));
   if (m.tipo === 'ajuste') return abrirAjusteExistente(m);
   if (m.tipo === 'gasto' || m.tipo === 'ingreso') return abrirCaptura(m.tipo, m);
   return abrirAjusteExistente(m);

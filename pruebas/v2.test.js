@@ -235,3 +235,48 @@ test('v2.2: cuenta de débito con pesos y euros (multimoneda)', async () => {
   assert.equal(saldoVista(s, 'todo', cuentas).total, 290000); // sin valuación, como antes
   assert.equal(saldoVista(s, 'negocio', cuentas, val).divisas, 0);
 });
+
+test('v2.3: inversiones en pesos (desde cuenta y solo anotadas) y en dólares', async () => {
+  const { estadoInversion, tasaInversion, resumenInversiones, saldoVista, tocaVista } = await import('../js/calc.js');
+  fijarMonedaBase('MXN');
+  const cetes = { id: 'cetes', nombre: 'Cetes', bolsa: 'personal', moneda: '' };
+  const gbm = { id: 'gbm', nombre: 'GBM', bolsa: 'negocio', moneda: 'USD' };
+  const movs = [
+    mov({ tipo: 'ajuste', cuenta: 'banco', montoC: 1000000, fecha: '2026-12-01' }),
+    mov({ tipo: 'inversion', inversionId: 'cetes', cuenta: 'banco', moneda: '', montoC: 150000, montoInvC: 150000, fecha: '2026-12-02' }), // metes $1,500
+    mov({ tipo: 'inversion', inversionId: 'cetes', cuenta: null, moneda: '', montoC: 0, montoInvC: 50000, fecha: '2026-12-02' }), // ya tenías $500 (anotado)
+    mov({ tipo: 'valor-inversion', inversionId: 'cetes', montoInvC: 210000, fecha: '2026-12-20' }), // vale $2,100
+    mov({ tipo: 'retiro-inversion', inversionId: 'cetes', cuenta: 'efectivo', moneda: '', montoC: 30000, montoInvC: 30000, fecha: '2026-12-21' }), // sacas $300
+    mov({ tipo: 'inversion', inversionId: 'gbm', bolsa: 'negocio', cuenta: 'banco', moneda: '', montoC: 200000, montoInvC: 10000, fecha: '2026-12-03' }), // $2,000 → 100 USD
+    mov({ tipo: 'valor-inversion', inversionId: 'gbm', bolsa: 'negocio', montoInvC: 11000, fecha: '2026-12-20' }), // vale 110 USD
+  ];
+  const e = estadoInversion(cetes, movs);
+  assert.deepEqual([e.metido, e.sacado, e.neto, e.valor, e.ganancia], [200000, 30000, 170000, 180000, 10000]);
+  assert.equal(e.ultimaAct, '2026-12-20');
+  // Las cuentas: −1,500 del banco, +300 al efectivo; lo anotado no mueve nada.
+  const s = saldos(movs);
+  assert.equal(s.personal.banco, 1000000 - 150000);
+  assert.equal(s.personal.efectivo, 30000);
+  assert.equal(s.negocio.banco, -200000);
+  // Ni gasto ni ingreso.
+  const r = resumenMes(movs, '2026-12');
+  assert.equal(r.gastos, 0); assert.equal(r.ingresos, 0);
+  // Dólares: te costaron $20 cada uno.
+  assert.equal(tasaInversion(gbm, movs), 20);
+  const eg = estadoInversion(gbm, movs);
+  assert.equal(eg.ganancia, 1000);
+  const ri = resumenInversiones([cetes, gbm], movs, 'todo');
+  assert.deepEqual([ri.valor, ri.neto, ri.ganancia, ri.n], [180000 + 220000, 170000 + 200000, 10000 + 20000, 2]);
+  assert.equal(resumenInversiones([cetes, gbm], movs, 'personal').valor, 180000);
+  // Solo anotada en dólares sin tipo de cambio: no se suma y se avisa.
+  const btc = { id: 'btc', bolsa: 'personal', moneda: 'USD' };
+  const m2 = [mov({ tipo: 'inversion', inversionId: 'btc', cuenta: null, moneda: '', montoC: 0, montoInvC: 5000 })];
+  assert.equal(resumenInversiones([btc], m2).sinTasa, 1);
+  assert.equal(resumenInversiones([{ ...btc, tasa: 18 }], m2).valor, 90000);
+  assert.equal(resumenInversiones([btc], m2, 'todo', () => 19).valor, 95000);
+  // En listas: el valor no aparece; lo anotado aparece en su bolsa.
+  assert.equal(tocaVista(movs[3], 'todo'), false);
+  assert.equal(tocaVista(movs[2], 'personal'), true);
+  assert.equal(tocaVista(movs[2], 'negocio'), false);
+  assert.equal(saldoVista(s, 'todo').total, 1000000 - 150000 + 30000 - 200000);
+});

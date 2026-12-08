@@ -7,6 +7,7 @@ import { esBase } from './monedas.js';
 export const tieneNegocio = () => ajuste('modNegocio', true);
 export const usaDeudas = () => ajuste('modDeudas', true);
 export const usaViajes = () => ajuste('modViajes', false);
+export const usaInversiones = () => ajuste('modInversiones', true);
 
 /** Vista elegida (Todo / Personal / Negocio). Sin negocio siempre es «todo». */
 export const vistaActual = () => (tieneNegocio() ? ajuste('vista', 'todo') : 'todo');
