@@ -2,7 +2,7 @@
 import { crearZip, leerZip } from './zip.js';
 import { crearXlsx } from './xlsx.js';
 import { CUENTAS, BOLSAS, TIPOS_CUENTA, claveCuenta, estadoTarjeta, saldos, costosVenta, limpioVenta, estadoDeuda, resumenMes, deltaVista, esYoDebo, estadoPlazos, resumenViaje, FRECUENCIAS } from './calc.js';
-import { valuarDivisas, valorBase } from './divisas.js';
+import { valuarDivisas, valorBase, divisasDeCuenta } from './divisas.js';
 import { monedaBase, esBase } from './monedas.js';
 import { mesDe } from './dinero.js';
 
@@ -99,11 +99,12 @@ export function hojasExcel({ categorias, movimientos, ventas, deudas, viajes = [
   const hojas = [hMovs, {
     nombre: 'Cuentas',
     columnas: [{ titulo: 'Cuenta', ancho: 22 }, { titulo: 'Tipo', ancho: 18 }, { titulo: 'Bolsa', ancho: 11 }, { titulo: `Saldo (${B})`, tipo: 'dinero', ancho: 14 },
-      { titulo: 'Límite', tipo: 'dinero', ancho: 12 }, { titulo: 'Disponible', tipo: 'dinero', ancho: 12 }, { titulo: 'Corte', tipo: 'numero', ancho: 7 }, { titulo: 'Pago', tipo: 'numero', ancho: 7 }],
+      { titulo: 'Límite', tipo: 'dinero', ancho: 12 }, { titulo: 'Disponible', tipo: 'dinero', ancho: 12 }, { titulo: 'Corte', tipo: 'numero', ancho: 7 }, { titulo: 'Pago', tipo: 'numero', ancho: 7 }, { titulo: 'Otras monedas', ancho: 22 }],
     filas: cuentas.filter(c => !c.archivada || s[c.bolsa]?.[c.cuenta]).map(c => {
       const e = c.tipo === 'credito' ? estadoTarjeta(c, movs) : null;
       return [c.nombre, TIPOS_CUENTA[c.tipo]?.nombre ?? '', nomBolsa(c.bolsa), pesos(s[c.bolsa]?.[c.cuenta] ?? 0),
-        c.limiteC ? pesos(c.limiteC) : '', e?.disponible != null ? pesos(e.disponible) : '', c.diaCorte || '', c.diaPago || ''];
+        c.limiteC ? pesos(c.limiteC) : '', e?.disponible != null ? pesos(e.disponible) : '', c.diaCorte || '', c.diaPago || '',
+        divisasDeCuenta(val, c.bolsa, c.cuenta).map(d => `${(d.qty / 100).toFixed(2)} ${d.moneda}`).join(' · ')];
     }),
   }];
   const vs = [...ventas].sort(porFecha);

@@ -110,3 +110,8 @@ export function listaTenencias(val, vista = 'todo') {
   }
   return out.sort((a, b) => b.costo - a.costo);
 }
+
+/** Divisas que tiene una cuenta: [{ moneda, qty, costo }] (solo las que tienen saldo). */
+export function divisasDeCuenta(val, bolsa, cuenta) {
+  return listaTenencias(val).filter(t => t.bolsa === bolsa && t.cuenta === cuenta).map(({ moneda, qty, costo }) => ({ moneda, qty, costo }));
+}

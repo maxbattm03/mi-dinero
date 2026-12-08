@@ -3,7 +3,9 @@ import { h, llenar, abrirHoja, barraHoja, aviso, confirmar, segmentos, campo, ca
 import { estado, ajuste, guardar, guardarConDeshacer, fijarAjuste, alCambiar } from './estado.js';
 import { CUENTAS, BOLSAS, TIPOS_CUENTA, claveCuenta, saldos, estadoTarjeta } from './calc.js';
 import { fmt, aCentavos, aTextoMonto, hoy, uid, fechaCorta } from './dinero.js';
-import { tieneNegocio } from './modulos.js';
+import { tieneNegocio, valuacion } from './modulos.js';
+import { MONEDAS, infoMoneda, monedaBase, esBase } from './monedas.js';
+import { tasaActual, divisasDeCuenta } from './divisas.js';
 import { barraProgreso } from './graficas.js';
 
 const porOrden = (a, b) => (a.orden ?? 99) - (b.orden ?? 99) || (a.creado || 0) - (b.creado || 0);
@@ -65,7 +67,8 @@ function textoSaldo(c, s, movs) {
     const e = estadoTarjeta(c, movs);
     return { valor: e.deuda ? `Debes ${fmt(e.deuda)}` : e.aFavor ? `A favor ${fmt(e.aFavor)}` : 'Sin deuda', sub: e.disponible != null ? `Disponible ${fmt(e.disponible)} de ${fmt(c.limiteC)}` : null, e };
   }
-  return { valor: fmt(s[c.bolsa]?.[c.cuenta] ?? 0), sub: null };
+  const div = divisasDeCuenta(valuacion(), c.bolsa, c.cuenta);
+  return { valor: fmt(s[c.bolsa]?.[c.cuenta] ?? 0), sub: div.length ? div.map(d => fmt(d.qty, { moneda: d.moneda })).join(' · ') : null };
 }
 
 export function abrirCuentas() {
@@ -117,6 +120,34 @@ export function editarCuenta(c, bolsaInicial = 'personal') {
     const dia = (v, ph) => h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 31, value: v ?? '', placeholder: ph, class: 'input-num' });
     const corte = dia(c?.diaCorte, 'Ej. 5');
     const pago = dia(c?.diaPago, 'Ej. 25');
+    // Otras monedas de la cuenta (p. ej. Revolut con pesos y euros). Las nuevas piden saldo y a cuánto te costó.
+    const monedas = [...(c?.monedas ?? [])];
+    const nuevas = new Map();
+    const campoNueva = m => {
+      if (!nuevas.has(m)) nuevas.set(m, { monto: campoDinero('', {}, m), tasa: campoDinero(tasaActual(valuacion(), m) ? tasaActual(valuacion(), m).toFixed(2) : '') });
+      return nuevas.get(m);
+    };
+    const selOtra = () => h('select', { class: 'chip select-moneda otra', 'aria-label': 'Agregar moneda', onChange: e => { const m = e.target.value; if (m && !monedas.includes(m)) monedas.push(m); pintar(); } },
+      h('option', { value: '' }, '＋ Moneda'),
+      MONEDAS.map(x => x[0]).filter(m => !esBase(m) && !monedas.includes(m)).map(m => h('option', { value: m }, `${infoMoneda(m).bandera} ${m} · ${infoMoneda(m).nombre}`)));
+    const quitarMoneda = m => {
+      const tiene = divisasDeCuenta(valuacion(), bolsa, c?.cuenta ?? '').find(d => d.moneda === m);
+      if (tiene) return aviso(`Aún tiene ${fmt(tiene.qty, { moneda: m })}. Gástalo, cámbialo o ajústalo a 0 antes de quitarla.`);
+      monedas.splice(monedas.indexOf(m), 1); nuevas.delete(m); pintar();
+    };
+    const bloqueMonedas = () => h('div', { class: 'campo' },
+      h('span', { class: 'etiqueta' }, 'Otras monedas en esta cuenta (opcional)'),
+      h('small', { class: 'tenue' }, `Por si en la misma cuenta tienes, por ejemplo, ${monedaBase()} y euros. Cada gasto lo registras en su moneda.`),
+      h('div', { class: 'chips', style: { justifyContent: 'flex-start' } },
+        monedas.map(m => h('span', { class: 'chip activo-chip' }, `${infoMoneda(m).bandera} ${m}`,
+          h('button', { type: 'button', class: 'btn-icono mini', 'aria-label': `Quitar ${m}`, onClick: () => quitarMoneda(m) }, '✕'))),
+        selOtra()),
+      monedas.filter(m => !c?.monedas?.includes(m)).map(m => {
+        const x = campoNueva(m);
+        return h('div', { class: 'fila-controles moneda-inicial' },
+          campo(`¿Cuánto tiene en ${m} hoy?`, x.monto.nodo),
+          campo(`1 ${m} te costó (${monedaBase()})`, x.tasa.nodo));
+      }));
     const pintar = () => {
       const credito = tipo === 'credito';
       llenar(cont,
@@ -133,6 +164,7 @@ export function editarCuenta(c, bolsaInicial = 'personal') {
         credito && campo('Límite de crédito (opcional)', limite.nodo),
         credito && h('div', { class: 'fila-controles' }, campo('Día de corte', corte), campo('Día límite de pago', pago)),
         credito && h('small', { class: 'tenue' }, 'Vienen en tu estado de cuenta. Con ellos la app te avisa cuánto pagar para no generar intereses.'),
+        !credito && bloqueMonedas(),
         ed && h('small', { class: 'tenue' }, 'Para corregir su saldo usa Ajustes → «Ajustar un saldo».'),
         h('div', { class: 'acciones' },
           ed && c.cuenta !== 'efectivo' && (usada
@@ -153,7 +185,18 @@ export function editarCuenta(c, bolsaInicial = 'personal') {
       };
       if (tipo === 'credito') Object.assign(reg, { limiteC: lim, diaCorte: dc || null, diaPago: dp || null });
       else { delete reg.limiteC; delete reg.diaCorte; delete reg.diaPago; }
+      if (tipo !== 'credito' && monedas.length) reg.monedas = [...monedas]; else delete reg.monedas;
       const ops = [{ tienda: 'cuentas', poner: reg }];
+      if (tipo !== 'credito') {
+        for (const m of monedas.filter(x => nuevas.has(x))) {
+          const { monto, tasa } = nuevas.get(m);
+          if (!monto.input.value.trim()) continue;
+          const q = aCentavos(monto.input.value), t = aCentavos(tasa.input.value) / 100;
+          if (Number.isNaN(q) || q < 0) return aviso(`Revisa cuánto tiene en ${m}.`);
+          if (q > 0 && !(t > 0)) return aviso(`Escribe a cuánto te costó cada ${m} (en ${monedaBase()}).`);
+          if (q > 0) ops.push({ tienda: 'movimientos', poner: { id: uid(), tipo: 'ajuste', moneda: m, montoC: q, tasa: t, fecha: hoy(), bolsa, cuenta: id, nota: 'Saldo inicial', creado: Date.now() } });
+        }
+      }
       const ini = saldo.input.value.trim() ? aCentavos(saldo.input.value) : 0;
       if (Number.isNaN(ini)) return aviso('Revisa el saldo.');
       if (!ed && ini) ops.push({ tienda: 'movimientos', poner: { id: uid(), tipo: 'ajuste', montoC: tipo === 'credito' ? -Math.abs(ini) : ini, fecha: hoy(), bolsa, cuenta: id, nota: 'Saldo inicial', creado: Date.now() } });

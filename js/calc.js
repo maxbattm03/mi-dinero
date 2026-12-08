@@ -119,10 +119,17 @@ export const enVista = (bolsa, vista) => vista === 'todo' || bolsa === vista;
 /**
  * Totales de la vista. `total` = lo que tienes (efectivo + débito); las tarjetas de crédito van aparte en `deudaTarjetas`.
  * `cuentas`: registros de cuentas (para saber cuáles son de crédito). Sin ellos, todo cuenta como dinero.
+ * `val`: valuación de divisas; si se da, `total` incluye las divisas a lo que te costaron (`divisas`).
  */
-export function saldoVista(s, vista, cuentas = []) {
+export function saldoVista(s, vista, cuentas = [], val = null) {
   const tipo = new Map(cuentas.map(c => [claveCuenta(c.bolsa, c.cuenta), c.tipo]));
-  let efectivo = 0, banco = 0, deudaTarjetas = 0, saldoTarjetas = 0;
+  let efectivo = 0, banco = 0, deudaTarjetas = 0, saldoTarjetas = 0, divisas = 0;
+  // Divisas guardadas en cuentas (p. ej. euros en una cuenta multimoneda): valen lo que te costaron.
+  for (const [k, x] of val?.tenencias ?? []) {
+    const [b, cuenta, moneda] = k.split('|');
+    if (!moneda || esBase(moneda) || !x.qty || !enVista(b, vista) || tipo.get(claveCuenta(b, cuenta)) === 'credito') continue;
+    divisas += x.costo;
+  }
   for (const b of bolsasDeVista(vista)) {
     for (const [cuenta, v] of Object.entries(s[b])) {
       const t = tipo.get(claveCuenta(b, cuenta)) ?? (cuenta === 'efectivo' ? 'efectivo' : 'debito');
@@ -131,7 +138,7 @@ export function saldoVista(s, vista, cuentas = []) {
       else banco += v;
     }
   }
-  return { efectivo, banco, total: efectivo + banco, deudaTarjetas, saldoTarjetas };
+  return { efectivo, banco, divisas, total: efectivo + banco + divisas, deudaTarjetas, saldoTarjetas };
 }
 
 // ---------- Tarjetas de crédito ----------

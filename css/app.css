@@ -415,3 +415,7 @@ details.pagadas summary { cursor: pointer; color: var(--tenue); font-weight: 600
 .lista-cuentas .cuenta-valor small { font-size: 12px; opacity: .85; font-weight: 500; }
 .lista-cuentas .chevron { opacity: .7; }
 .saldo-tarjetas { font-size: 13px; opacity: .9; margin-top: 2px; }
+/* v2.2 — Cuentas con varias monedas */
+.chip .btn-icono.mini { min-width: 28px; min-height: 28px; padding: 0; margin-right: -8px; font-size: 13px; }
+.moneda-inicial { align-items: flex-end; flex-wrap: nowrap; }
+.moneda-inicial .campo { flex: 1; min-width: 0; }

@@ -6,7 +6,7 @@ import {
   BOLSAS, COLORES, saldos, saldoVista, estadoTarjeta, pagosTarjetas, bolsasDeVista, deltaVista, tocaVista, enVista, resumenMes, serieMeses, resumenVentas,
   limpioVenta, estadoDeuda, totalPorCobrar, categoriasIniciales, agruparPorPersona, totalQueDebo, proximosPagos, deltaDivisa, CAT_TIPO_CAMBIO,
 } from './calc.js';
-import { valorBase } from './divisas.js';
+import { valorBase, divisasDeCuenta } from './divisas.js';
 import { MONEDAS, infoMoneda, monedaBase, fijarMonedaBase, esBase } from './monedas.js';
 import { tieneNegocio, usaDeudas, usaViajes, vistaActual, viajeActual, valuacion, pestañasVisibles } from './modulos.js';
 import { tarjetaViaje, tarjetaDivisas } from './viajes.js';
@@ -17,7 +17,7 @@ import { cuentasDe, nombreCuenta, abrirCuentas, abrirTarjeta } from './cuentas.j
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '2.1.0';
+export const VERSION_APP = '2.2.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------
@@ -182,6 +182,15 @@ function filasCuentas(sb, vista) {
           e.disponible != null && h('small', null, `Disponible ${fmt(e.disponible)}`)),
         h('span', { class: 'chevron' }, '›'));
     }
+    // Cuenta con varias monedas: total aproximado (las divisas a lo que te costaron) y cada moneda abajo.
+    const div = divisasDeCuenta(valuacion(), c.bolsa, c.cuenta);
+    const monedas = [...new Set([...(c.monedas || []), ...div.map(d => d.moneda)])];
+    if (monedas.length) {
+      const costo = div.reduce((t, d) => t + d.costo, 0);
+      const partes = [fmt(v), ...monedas.map(m => fmt(div.find(d => d.moneda === m)?.qty ?? 0, { moneda: m }))];
+      return h('div', { class: 'cuenta-fila' }, h('span', { class: 'cuenta-nombre' }, `${c.icono} ${c.nombre}`),
+        h('span', { class: 'cuenta-valor' }, h('strong', { class: v + costo < 0 ? 'neg' : '' }, `${div.length ? '≈ ' : ''}${fmt(v + costo)}`), h('small', null, partes.join(' · '))));
+    }
     return h('div', { class: 'cuenta-fila' }, h('span', { class: 'cuenta-nombre' }, `${c.icono} ${c.nombre}`), h('strong', { class: `cuenta-valor ${v < 0 ? 'neg' : ''}` }, fmt(v)));
   };
   return h('div', { class: 'saldo-cuentas lista-cuentas' }, bolsas.map(b => {
@@ -195,7 +204,7 @@ const clavePersonaDe = d => String(d.persona ?? '').trim().replace(/\s+/g, ' ').
 export function pantallaInicio() {
   const vista = vistaActual();
   const sb = saldos(estado.movimientos);
-  const s = saldoVista(sb, vista, estado.cuentas);
+  const s = saldoVista(sb, vista, estado.cuentas, valuacion());
   const mes = mesDe(hoy());
   const r = resumenMes(estado.movimientos, mes, vista, valuacion());
   const deudas = usaDeudas();
@@ -216,6 +225,7 @@ export function pantallaInicio() {
       h('p', { class: 'etq' }, vista === 'todo' ? 'Tienes en total' : `Tienes en ${BOLSAS[vista].nombre}`),
       h('p', { class: `saldo-total ${s.total < 0 ? 'neg' : ''}` }, fmt(s.total)),
       filasCuentas(sb, vista),
+      s.divisas > 0 && h('p', { class: 'saldo-tarjetas' }, `Incluye ${fmt(s.divisas)} en otras monedas, a lo que te costaron`),
       s.deudaTarjetas > 0 && h('p', { class: 'saldo-tarjetas' }, `Debes en tarjetas ${fmt(s.deudaTarjetas)} (no se resta arriba)`)),
     avisoPagos(vista),
     viaje && tarjetaViaje(viaje),

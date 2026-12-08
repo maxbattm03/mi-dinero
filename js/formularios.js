@@ -8,7 +8,7 @@ import {
 } from './calc.js';
 import { MONEDAS, infoMoneda, monedaBase, esBase, simbolo, textoTasa } from './monedas.js';
 import { tasaActual, listaTenencias, valuarDivisas } from './divisas.js';
-import { tieneNegocio, usaDeudas, usaViajes, vistaActual, viajeActual, valuacion, monedasDisponibles } from './modulos.js';
+import { tieneNegocio, usaDeudas, usaViajes, vistaActual, viajeActual, valuacion, monedasDisponibles, monedasDeCuentas } from './modulos.js';
 import { prepararFoto, urlDeFoto } from './foto.js';
 import { obtener } from './db.js';
 import { barraProgreso } from './graficas.js';
@@ -22,7 +22,7 @@ const unica = (bolsa, tipo) => { const l = cuentasDe(bolsa, { tipos: [tipo] }); 
 
 function tiposCaptura() {
   return [['gasto', 'Gasto'], ['ingreso', 'Ingreso'], tieneNegocio() && ['venta', 'Venta'], usaDeudas() && ['deuda', 'Deuda'],
-    ['mover', 'Mover'], usaViajes() && ['cambio', 'Cambio']].filter(Boolean);
+    ['mover', 'Mover'], (usaViajes() || monedasDeCuentas().length > 0) && ['cambio', 'Cambio']].filter(Boolean);
 }
 
 /** Selector Personal/Negocio; sin negocio no aparece y todo va a Personal. */
@@ -230,7 +230,7 @@ function formRapido(tipo) {
       }, h('span', { class: 'cat-icono' }, c.icono), h('span', { class: 'cat-nombre' }, c.nombre))));
     }
     function pintarFilaDivisa() {
-      const muestraMoneda = usaViajes() || extranjera();
+      const muestraMoneda = usaViajes() || extranjera() || monedasDeCuentas(bolsa).length > 0;
       const v = viajeId ? viajeDe() : viaje;
       llenar(filaDivisa,
         nodoBolsa,
@@ -247,9 +247,9 @@ function formRapido(tipo) {
     function opcionesPago() {
       const tienen = new Set(listaTenencias(valuacion()).filter(x => x.moneda === moneda && x.bolsa === bolsa).map(x => x.cuenta));
       const lista = cuentasDe(bolsa, { incluir: pago?.slice(4) });
-      const conDivisa = lista.filter(c => c.tipo === 'efectivo' || tienen.has(c.cuenta) || pago === `div:${c.cuenta}`)
+      const conDivisa = lista.filter(c => c.tipo === 'efectivo' || tienen.has(c.cuenta) || c.monedas?.includes(moneda) || pago === `div:${c.cuenta}`)
         .map(c => ({ valor: `div:${c.cuenta}`, etiqueta: `${c.icono} ${c.nombre} ${moneda}` }));
-      const conCargo = tipo === 'gasto' ? lista.filter(c => c.tipo !== 'efectivo').map(c => ({ valor: `tar:${c.cuenta}`, etiqueta: `💳 ${c.nombre}` })) : [];
+      const conCargo = tipo === 'gasto' ? lista.filter(c => c.tipo !== 'efectivo').map(c => ({ valor: `tar:${c.cuenta}`, etiqueta: `💳 ${c.nombre} en ${monedaBase()}` })) : [];
       return [...conDivisa, ...conCargo];
     }
     function pagoInicial(ops) {
@@ -263,16 +263,19 @@ function formRapido(tipo) {
     function pintarCuenta() {
       if (extranjera()) {
         const ops = opcionesPago();
+        // Si ya elegiste una cuenta que maneja esta moneda (p. ej. Revolut con euros), se queda esa.
+        if (!ops.some(o => o.valor === pago) && cuenta && ops.some(o => o.valor === `div:${cuenta}`)) pago = `div:${cuenta}`;
         if (!ops.some(o => o.valor === pago)) pago = pagoInicial(ops);
         selCuenta.cambiarOpciones(ops, pago);
       } else {
+        if (pago) { cuenta = pago.slice(4); pago = null; } // al regresar a la moneda principal, la misma cuenta
         if (cuenta && !cuentasDe(bolsa, { incluir: ed ? existente.cuenta : null }).some(c => c.cuenta === cuenta)) cuenta = cuentaInicial(bolsa);
         selCuenta.cambiarOpciones(null, cuenta);
       }
     }
     const nodoBolsa = selBolsa(bolsa, v => {
       bolsa = v; cuenta = cuentaInicial(bolsa); pago = null;
-      selCuenta.cambiarBolsa(bolsa, cuenta); pintarCuenta(); pintarCats(); pintarMonto();
+      selCuenta.cambiarBolsa(bolsa, cuenta); pintarFilaDivisa(); pintarCuenta(); pintarCats(); pintarMonto();
     });
     const nodoFecha = chipFecha(fecha, v => { fecha = v; });
     const nodoFoto = chipFoto(foto);
@@ -1024,20 +1027,38 @@ function formMover(m, cerrar, opciones = {}) {
 // ---------- Ajustes de saldo ----------
 
 export function abrirAjusteSaldo() {
-  let bolsa = 'personal', cuenta = null;
+  let bolsa = 'personal', cuenta = null, moneda = '';
   abrirHoja(cerrar => {
     const cont = h('div', { class: 'form' });
     const real = campoDinero('');
-    const saldoDe = () => saldos(estado.movimientos)[bolsa]?.[cuenta] ?? 0;
+    const tasaCampo = campoDinero('');
     const esCredito = () => !!cuenta && infoCuenta(bolsa, cuenta).tipo === 'credito';
-    const sel = selectorCuenta(bolsa, cuenta, x => { cuenta = x; pintar(); });
+    // Monedas de la cuenta: la principal y, si es multimoneda, sus otras monedas (o las divisas que ya tenga).
+    const monedasCuenta = () => {
+      if (!cuenta || esCredito()) return [];
+      const tiene = listaTenencias(valuacion()).filter(t => t.bolsa === bolsa && t.cuenta === cuenta).map(t => t.moneda);
+      return [...new Set([...(infoCuenta(bolsa, cuenta).monedas || []), ...tiene])];
+    };
+    const saldoDe = () => (moneda
+      ? listaTenencias(valuacion()).filter(t => t.bolsa === bolsa && t.cuenta === cuenta && t.moneda === moneda).reduce((x, t) => x + t.qty, 0)
+      : saldos(estado.movimientos)[bolsa]?.[cuenta] ?? 0);
+    const filaMoneda = h('div');
+    const filaTasa = h('label', { class: 'campo' });
     const actual = h('p', { class: 'grande' });
     const etqReal = h('span', { class: 'etiqueta' });
     const pintar = () => {
+      const ms = monedasCuenta();
+      if (moneda && !ms.includes(moneda)) moneda = '';
+      llenar(filaMoneda, ms.length > 0 && segmentos([['', monedaBase()], ...ms.map(m => [m, m])], moneda, x => { moneda = x; pintar(); }, 'mini'));
+      real.fijarMoneda(moneda);
       const s = saldoDe();
-      actual.textContent = !cuenta ? '—' : esCredito() ? (s < 0 ? `Debes ${fmt(-s)}` : s > 0 ? `A favor ${fmt(s)}` : 'Sin deuda') : fmt(s);
-      etqReal.textContent = esCredito() ? '¿Cuánto debes de verdad? (lo que dice tu banco)' : '¿Cuánto tienes de verdad?';
+      actual.textContent = !cuenta ? '—' : esCredito() ? (s < 0 ? `Debes ${fmt(-s)}` : s > 0 ? `A favor ${fmt(s)}` : 'Sin deuda') : fmt(s, { moneda });
+      etqReal.textContent = esCredito() ? '¿Cuánto debes de verdad? (lo que dice tu banco)' : `¿Cuánto tienes de verdad${moneda ? ` en ${moneda}` : ''}?`;
+      const sinTasa = moneda && !tasaActual(valuacion(), moneda);
+      llenar(filaTasa, sinTasa && [h('span', { class: 'etiqueta' }, `Si te falta, ¿a cuánto te costó cada ${moneda}? (${monedaBase()})`), tasaCampo.nodo]);
+      filaTasa.hidden = !sinTasa;
     };
+    const sel = selectorCuenta(bolsa, cuenta, x => { cuenta = x; pintar(); });
     async function alGuardar() {
       if (!cuenta) return aviso('Elige la cuenta.');
       const realC = aCentavos(real.input.value);
@@ -1045,9 +1066,17 @@ export function abrirAjusteSaldo() {
       const delta = (esCredito() ? -Math.abs(realC) : realC) - saldoDe();
       if (delta === 0) { cerrar(); return aviso('Ya cuadra, no hubo cambios.'); }
       const mov = { id: uid(), tipo: 'ajuste', montoC: delta, fecha: hoy(), cuenta, bolsa, nota: 'Ajuste de saldo', creado: Date.now() };
+      if (moneda) {
+        mov.moneda = moneda;
+        if (delta > 0 && !tasaActual(valuacion(), moneda)) {
+          const t = aCentavos(tasaCampo.input.value) / 100;
+          if (!(t > 0)) return aviso(`Escribe a cuánto te costó cada ${moneda}.`);
+          mov.tasa = t;
+        }
+      }
       const deshacer = await guardarConDeshacer([{ tienda: 'movimientos', poner: mov }]);
       cerrar();
-      aviso(`Saldo ajustado (${fmt(delta, { signo: true })})`, { accion: 'Deshacer', alAccion: deshacer });
+      aviso(`Saldo ajustado (${fmt(delta, { signo: true, moneda })})`, { accion: 'Deshacer', alAccion: deshacer });
     }
     pintar();
     llenar(cont,
@@ -1055,8 +1084,10 @@ export function abrirAjusteSaldo() {
       h('p', { class: 'tenue' }, 'Si lo que tienes en la mano, en el banco o lo que debes en tu tarjeta no coincide con la app, escribe la cantidad real y la app hace el ajuste. No cuenta como gasto ni ingreso.'),
       selBolsa(bolsa, x => { bolsa = x; cuenta = cuentaInicial(x); sel.cambiarBolsa(x, cuenta); pintar(); }),
       sel,
+      filaMoneda,
       h('div', { class: 'campo' }, h('span', { class: 'etiqueta' }, 'La app dice'), actual),
       h('label', { class: 'campo' }, etqReal, real.nodo),
+      filaTasa,
       h('div', { class: 'acciones' }, h('button', { class: 'btn primario grande', onClick: alGuardar }, 'Ajustar')));
     return cont;
   });

@@ -20,9 +20,13 @@ export function valuacion() {
   return memo.val;
 }
 
-/** Monedas que tiene sentido ofrecer al capturar: las del viaje en curso y las que tienes guardadas. */
+/** Monedas extra de las cuentas multimoneda (p. ej. una cuenta con pesos y euros). */
+export const monedasDeCuentas = (bolsa = null) =>
+  [...new Set(estado.cuentas.filter(c => !c.archivada && c.tipo !== 'credito' && (!bolsa || c.bolsa === bolsa)).flatMap(c => c.monedas || []))].filter(m => !esBase(m));
+
+/** Monedas que tiene sentido ofrecer al capturar: las del viaje en curso, las de tus cuentas y las que tienes guardadas. */
 export function monedasDisponibles(extra = []) {
-  const set = new Set();
+  const set = new Set(monedasDeCuentas());
   for (const m of viajeActual()?.monedas || []) set.add(m);
   for (const t of listaTenencias(valuacion())) set.add(t.moneda);
   for (const m of extra) if (m) set.add(m);

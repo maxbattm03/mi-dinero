@@ -204,3 +204,34 @@ test('v2.1: varias cuentas por bolsa y tarjetas de crédito', async () => {
   assert.equal(e2.pago.corte, '2026-11-20');
   assert.equal(e2.pago.fecha, '2026-12-10');
 });
+
+test('v2.2: cuenta de débito con pesos y euros (multimoneda)', async () => {
+  const { saldoVista } = await import('../js/calc.js');
+  const { divisasDeCuenta } = await import('../js/divisas.js');
+  fijarMonedaBase('MXN');
+  const cuentas = [
+    { bolsa: 'personal', cuenta: 'efectivo', tipo: 'efectivo' },
+    { bolsa: 'personal', cuenta: 'rev', tipo: 'debito', monedas: ['EUR'] },
+  ];
+  const movs = [
+    mov({ tipo: 'ajuste', cuenta: 'rev', montoC: 500000, nota: 'Saldo inicial' }),
+    mov({ tipo: 'ajuste', cuenta: 'rev', moneda: 'EUR', montoC: 20000, tasa: 20.5, nota: 'Saldo inicial' }), // €200 a $20.50
+    mov({ tipo: 'cambio', cuenta: 'rev', moneda: '', montoC: 210000, cuentaDestino: 'rev', bolsaDestino: 'personal', monedaDestino: 'EUR', montoDestinoC: 10000 }), // $2,100 → €100
+    mov({ tipo: 'gasto', cuenta: 'rev', moneda: 'EUR', montoC: 3000, categoriaId: 'comida' }), // €30
+  ];
+  const val = valuarDivisas(movs);
+  const d = divisasDeCuenta(val, 'personal', 'rev');
+  assert.equal(d.length, 1);
+  assert.equal(d[0].moneda, 'EUR');
+  assert.equal(d[0].qty, 27000); // €270
+  // costo promedio: (4100 + 2100) / 300 = 20.6667 por euro; se van €30 → $620
+  assert.equal(valorBase(movs[3], val), 62000);
+  assert.equal(d[0].costo, 620000 - 62000);
+  const s = saldos(movs);
+  assert.equal(s.personal.rev, 290000); // $5,000 − $2,100
+  const v = saldoVista(s, 'todo', cuentas, val);
+  assert.equal(v.divisas, 558000);
+  assert.equal(v.total, 290000 + 558000);
+  assert.equal(saldoVista(s, 'todo', cuentas).total, 290000); // sin valuación, como antes
+  assert.equal(saldoVista(s, 'negocio', cuentas, val).divisas, 0);
+});
