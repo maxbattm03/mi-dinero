@@ -1,7 +1,7 @@
 // Almacenamiento local en IndexedDB. Todo vive solo en este teléfono.
 const NOMBRE = 'mi-dinero';
-const VERSION = 4; // 2: tienda «viajes»; 3: tienda «cuentas»; 4: tienda «inversiones»
-export const TIENDAS = ['categorias', 'movimientos', 'ventas', 'deudas', 'viajes', 'cuentas', 'inversiones', 'fotos', 'ajustes'];
+const VERSION = 5; // 2: tienda «viajes»; 3: tienda «cuentas»; 4: tienda «inversiones»; 5: tienda «fijos»
+export const TIENDAS = ['categorias', 'movimientos', 'ventas', 'deudas', 'viajes', 'cuentas', 'inversiones', 'fijos', 'fotos', 'ajustes'];
 
 let promesa = null;
 

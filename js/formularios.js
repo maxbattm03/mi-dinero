@@ -4,7 +4,7 @@ import { estado, guardarConDeshacer, ajuste, fijarAjuste, categoria, alCambiar }
 import { aCentavos, fmt, aTextoMonto, conMiles, hoy, uid, fechaAmigable, fechaCorta, diasEntre, sumarMesesAFecha } from './dinero.js';
 import {
   BOLSAS, frecuencias, estadoTarjeta, movimientosDeVenta, deudaDeVenta, deudasDeCostos, pendientesDeVenta, estadoDeuda, movimientoAbono, movimientoPrestamo, saldos,
-  agruparPorPersona, clavePersona, repartirPago, enVista, esYoDebo, estadoPlazos, FRECUENCIAS, partesIguales, dividirGasto, movimientosMSI, avanceMSI,
+  agruparPorPersona, clavePersona, repartirPago, enVista, esYoDebo, estadoPlazos, FRECUENCIAS, partesIguales, dividirGasto, movimientosMSI, avanceMSI, CADA_MESES, siguienteFijo,
 } from './calc.js';
 import { MONEDAS, infoMoneda, monedaBase, esBase, simbolo, textoTasa } from './monedas.js';
 import { tasaActual, listaTenencias, valuarDivisas } from './divisas.js';
@@ -196,32 +196,39 @@ function preguntarSiEsTuyo(montoTexto) {
 function formRapido(tipo) {
   return (existente, cerrar, opciones = {}) => {
     const ed = !!existente;
+    // Gastos fijos: `plantilla` = crear o editar el fijo (no registra nada); `recurrente` = registrar la vez que toca.
+    const plantilla = tipo === 'gasto' ? opciones.plantilla ?? null : null;
+    const recurrente = tipo === 'gasto' ? opciones.recurrente ?? null : null;
+    const fijoBase = plantilla?.id ? plantilla : recurrente;
+    const conFijo = !!(plantilla || recurrente);
+    let cadaMeses = plantilla ? plantilla.cadaMeses || 1 : 0;
+    let reemplazarMonto = !!fijoBase; // la primera tecla reemplaza el monto de siempre (la luz cambia cada vez)
     const conTarjeta = !!(existente?.original && esBase(existente.moneda));
-    let moneda = ed ? (conTarjeta ? existente.original.moneda : existente.moneda || '') : opciones.moneda ?? '';
-    const viaje = viajeActual();
+    let moneda = ed ? (conTarjeta ? existente.original.moneda : existente.moneda || '') : conFijo ? '' : opciones.moneda ?? '';
+    const viaje = conFijo ? null : viajeActual();
     if (!ed && opciones.moneda === undefined && viaje && tipo === 'gasto') {
       const ult = ajuste('ultimaMonedaViaje', '');
       moneda = (viaje.monedas || []).includes(ult) ? ult : viaje.monedas?.[0] ?? '';
     }
-    let texto = ed ? aTextoMonto(conTarjeta ? existente.original.montoC : existente.montoC) : '';
-    let bolsa = bolsaInicial(existente?.bolsa ?? opciones.bolsa ?? ajuste('ultimaBolsa', 'personal'));
-    let cuenta = ed ? existente.cuenta : cuentaInicial(bolsa);
+    let texto = ed ? aTextoMonto(conTarjeta ? existente.original.montoC : existente.montoC) : fijoBase ? aTextoMonto(fijoBase.montoC) : '';
+    let bolsa = bolsaInicial(existente?.bolsa ?? fijoBase?.bolsa ?? opciones.bolsa ?? ajuste('ultimaBolsa', 'personal'));
+    let cuenta = ed ? existente.cuenta : fijoBase?.cuenta && cuentasDe(bolsa).some(c => c.cuenta === fijoBase.cuenta) ? fijoBase.cuenta : cuentaInicial(bolsa);
     // En moneda extranjera: 'div:<cuenta>' = pagas con la divisa que tienes ahí; 'tar:<cuenta>' = te cobran en moneda principal a esa cuenta.
     let pago = conTarjeta ? `tar:${existente.cuenta}` : ed && !esBase(existente.moneda) ? `div:${existente.cuenta}` : null;
     const esTarjeta = () => !!pago?.startsWith('tar:');
-    let fecha = existente?.fecha ?? hoy();
-    let categoriaId = existente?.categoriaId ?? null;
+    let fecha = existente?.fecha ?? fijoBase?.proxima ?? hoy();
+    let categoriaId = existente?.categoriaId ?? fijoBase?.categoriaId ?? null;
     let viajeId = ed ? existente.viajeId ?? null : opciones.viajeId ?? (tipo === 'gasto' ? viaje?.id ?? null : null);
     const viajeDe = () => estado.viajes.find(v => v.id === viajeId) ?? viaje;
-    const division = { personas: [], modo: 'iguales', montos: {} };
+    const division = fijoBase?.division?.personas?.length ? structuredClone(fijoBase.division) : { personas: [], modo: 'iguales', montos: {} };
     // Meses sin intereses: solo gastos en moneda principal con tarjeta de crédito. 0 = de contado.
     let msi = ed && existente.tipo === 'compra-msi' ? existente.msi.meses : 0;
     const foto = { id: existente?.fotoId ?? null, nueva: null, quitada: false };
 
     const monto = h('div', { class: `monto-grande ${tipo}`, 'aria-live': 'polite' });
-    const guardarBtn = h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : `Guardar ${tipo}`);
-    const nota = h('input', { type: 'text', class: 'nota', placeholder: tipo === 'gasto' ? 'Nota: ¿en qué fue? (opcional)' : 'Nota: ¿de qué fue? (opcional)', value: existente?.nota ?? '', maxlength: 120, enterkeyhint: 'done' });
-    nota.hidden = !existente?.nota;
+    const guardarBtn = h('button', { class: 'btn primario grande', onClick: alGuardar }, ed ? 'Guardar cambios' : plantilla ? (plantilla.id ? 'Guardar' : 'Guardar gasto fijo') : `Guardar ${tipo}`);
+    const nota = h('input', { type: 'text', class: 'nota', placeholder: plantilla ? 'Nombre: renta, Spotify, luz… (opcional)' : tipo === 'gasto' ? 'Nota: ¿en qué fue? (opcional)' : 'Nota: ¿de qué fue? (opcional)', value: existente?.nota ?? fijoBase?.nombre ?? '', maxlength: 120, enterkeyhint: 'done' });
+    nota.hidden = !nota.value && !plantilla;
     const chipNota = h('button', { type: 'button', class: 'chip', hidden: !nota.hidden, onClick: () => { nota.hidden = false; chipNota.hidden = true; nota.focus(); } }, '📝 Nota');
     const grid = h('div', { class: 'cats' });
     const lineaDivisa = h('div', { class: 'linea-divisa' });
@@ -234,7 +241,7 @@ function formRapido(tipo) {
     const tasa = () => tasaActual(valuacion(), moneda);
     const extranjera = () => !esBase(moneda);
     const esCredito = () => tipo === 'gasto' && !extranjera() && !!cuenta && infoCuenta(bolsa, cuenta).tipo === 'credito';
-    const aMeses = () => msi > 1 && esCredito() && !division.personas.length;
+    const aMeses = () => msi > 1 && esCredito() && !division.personas.length && !conFijo && !cadaMeses;
 
     function pintarMonto() {
       monto.textContent = simbolo(moneda || undefined) + conMiles(texto || '0');
@@ -244,7 +251,10 @@ function formRapido(tipo) {
       // La estructura solo se rehace si cambia el caso; así los campos no pierden el cursor al escribir.
       if (!extranjera()) {
         claveLinea = '';
-        llenar(lineaDivisa, aMeses() && c > 0 && h('small', { class: 'tenue' }, `${msi} mensualidades de ${fmt(partesIguales(c, msi)[0])} · cada mes cuenta como gasto`));
+        llenar(lineaDivisa, aMeses() && c > 0 && h('small', { class: 'tenue' }, `${msi} mensualidades de ${fmt(partesIguales(c, msi)[0])} · cada mes cuenta como gasto`),
+          cadaMeses > 0 && h('small', { class: 'tenue' }, plantilla ? `${CADA_MESES[cadaMeses]}, el día ${Number(fecha.slice(8, 10))}, desde el ${fechaCorta(fecha)}. La app te lo recuerda en Inicio.`
+            : `${CADA_MESES[cadaMeses]}: la app te lo recordará en Inicio.`),
+          recurrente && h('small', { class: 'tenue' }, `Gasto fijo que tocaba el ${fechaCorta(recurrente.proxima)}. Si cambió el monto, escríbelo.`));
         return;
       }
       const t = tasa();
@@ -289,10 +299,12 @@ function formRapido(tipo) {
       llenar(filaDivisa,
         nodoBolsa,
         nodoFecha,
-        muestraMoneda && selectMoneda(moneda, x => { moneda = x; if (x && !esBase(x) && tipo === 'gasto') fijarAjuste('ultimaMonedaViaje', x); pintarFilaDivisa(); pintarCuenta(); pintarMonto(); }, sugeridas([moneda])),
+        muestraMoneda && !conFijo && selectMoneda(moneda, x => { moneda = x; if (x && !esBase(x) && tipo === 'gasto') fijarAjuste('ultimaMonedaViaje', x); pintarFilaDivisa(); pintarCuenta(); pintarMonto(); }, sugeridas([moneda])),
         v && h('button', { type: 'button', class: `chip chip-viaje ${viajeId ? 'activo-chip' : ''}`, onClick: () => { viajeId = viajeId ? null : v.id; pintarFilaDivisa(); } },
           viajeId ? `${v.emoji || '✈️'} ${v.nombre}` : `${v.emoji || '✈️'} Fuera del viaje`),
-        esCredito() && !division.personas.length && h('button', { type: 'button', class: `chip ${aMeses() ? 'activo-chip' : ''}`, onClick: abrirMeses },
+        tipo === 'gasto' && !ed && !recurrente && !aMeses() && !extranjera() && h('button', { type: 'button', class: `chip ${cadaMeses ? 'activo-chip' : ''}`, onClick: abrirRepetir },
+          cadaMeses ? `🔁 ${CADA_MESES[cadaMeses]}` : '🔁 Se repite'),
+        esCredito() && !division.personas.length && !conFijo && !cadaMeses && h('button', { type: 'button', class: `chip ${aMeses() ? 'activo-chip' : ''}`, onClick: abrirMeses },
           aMeses() ? `📆 ${msi} MSI` : '📆 A meses'),
         tipo === 'gasto' && !ed && usaDeudas() && !aMeses() && h('button', { type: 'button', class: `chip ${division.personas.length ? 'activo-chip' : ''}`, onClick: abrirDivision },
           division.personas.length ? `➗ Con ${division.personas.length}` : '➗ Dividir'),
@@ -333,8 +345,18 @@ function formRapido(tipo) {
       bolsa = v; cuenta = cuentaInicial(bolsa); pago = null;
       selCuenta.cambiarBolsa(bolsa, cuenta); pintarFilaDivisa(); pintarCuenta(); pintarCats(); pintarMonto();
     });
-    const nodoFecha = chipFecha(fecha, v => { fecha = v; });
+    const nodoFecha = chipFecha(fecha, v => { fecha = v; pintarMonto(); });
     const nodoFoto = chipFoto(foto);
+    function abrirRepetir() {
+      abrirHoja(cerrarR => h('div', { class: 'form' },
+        barraHoja('¿Cada cuánto se repite?', cerrarR),
+        h('p', { class: 'tenue' }, 'Renta, Spotify, celular, gym, la luz… Cuando toque, la app te lo propone en Inicio y tú lo confirmas o corriges el monto.'),
+        h('div', { class: 'lista grupo' }, [...(plantilla ? [] : [0]), 1, 2, 3, 6, 12].map(n => h('button', {
+          class: `fila-mov ${n === cadaMeses ? 'sel-fila' : ''}`,
+          onClick: () => { cadaMeses = n; cerrarR(); pintarFilaDivisa(); pintarMonto(); },
+        }, h('span', { class: 'fila-texto' }, h('span', { class: 'fila-titulo' }, n ? CADA_MESES[n] : 'No se repite'),
+          n === 2 && h('span', { class: 'fila-sub' }, 'Como la luz (CFE)')))))));
+    }
     function abrirMeses() {
       abrirHoja(cerrarM => {
         const total = aCentavos(texto || '0') || 0;
@@ -391,6 +413,7 @@ function formRapido(tipo) {
     }
     function teclear(t) {
       vibrar(5);
+      if (reemplazarMonto) { reemplazarMonto = false; if (t !== '⌫') texto = ''; }
       if (t === '⌫') texto = texto.slice(0, -1);
       else if (t === '.') { if (!texto.includes('.')) texto = (texto || '0') + '.'; }
       else {
@@ -400,12 +423,13 @@ function formRapido(tipo) {
       }
       pintarMonto();
     }
-    let preguntado = false; // «¿Es todo tuyo?» se pregunta una sola vez por gasto
+    let preguntado = conFijo; // «¿Es todo tuyo?» se pregunta una sola vez por gasto (en los fijos, la división ya viene puesta)
     async function alGuardar() {
       const montoC = aCentavos(texto || '0');
       if (!(montoC > 0)) return aviso('Escribe el monto.');
       if (!categoriaId) return aviso('Elige una categoría.');
       if (!cuentaElegida()) return aviso(tipo === 'gasto' ? '¿De qué cuenta salió?' : '¿A qué cuenta entró?');
+      if (plantilla) return guardarPlantilla(montoC);
       const { moneda: _m, original: _o, estimado: _e, tasa: _t, viajeId: _v, ...previo } = existente || {};
       const m = { ...previo, id: existente?.id ?? uid(), tipo, fecha, categoriaId, bolsa, nota: nota.value.trim(), creado: existente?.creado ?? Date.now() };
       if (viajeId) m.viajeId = viajeId;
@@ -464,6 +488,19 @@ function formRapido(tipo) {
       } else {
         ops.push({ tienda: 'movimientos', poner: m });
       }
+      const divisionFijo = () => (division.personas.length ? structuredClone(division) : null);
+      if (recurrente) {
+        // Se registró la vez que tocaba: el fijo pasa a la siguiente fecha y recuerda el último monto.
+        const actual = estado.fijos.find(f => f.id === recurrente.id) ?? recurrente;
+        const sig = siguienteFijo(actual);
+        ops.push({ tienda: 'fijos', poner: { ...actual, montoC, cuenta, division: divisionFijo(), proxima: sig } });
+        msj += ` · el siguiente: ${fechaCorta(sig)}`;
+      } else if (!ed && cadaMeses && !extranjera()) {
+        const f = { id: uid(), nombre: nota.value.trim(), montoC, categoriaId, bolsa, cuenta, cadaMeses, dia: Number(fecha.slice(8, 10)), division: divisionFijo(), pausado: false, creado: Date.now() };
+        f.proxima = siguienteFijo(f, fecha);
+        ops.push({ tienda: 'fijos', poner: f });
+        msj += ` · se repite ${CADA_MESES[cadaMeses].toLowerCase()}`;
+      }
       const deshacer = await guardarConDeshacer(ops);
       fijarAjuste('ultimaBolsa', bolsa);
       if (!extranjera()) fijarAjuste('ultimaCuenta', cuenta);
@@ -471,6 +508,24 @@ function formRapido(tipo) {
       cerrar();
       vibrar(15);
       aviso(msj, { accion: 'Deshacer', alAccion: deshacer });
+    }
+    async function guardarPlantilla(montoC) {
+      const otros = division.modo === 'iguales' ? 0 : division.personas.reduce((t, p) => t + (aCentavos(division.montos[p] || '0') || 0), 0);
+      if (otros > montoC) return aviso('Las partes suman más que el total.');
+      const f = {
+        ...(plantilla.id ? plantilla : {}), id: plantilla.id ?? uid(), nombre: nota.value.trim(), montoC, categoriaId, bolsa, cuenta,
+        cadaMeses: cadaMeses || 1, dia: Number(fecha.slice(8, 10)), proxima: fecha, division: division.personas.length ? structuredClone(division) : null,
+        pausado: plantilla.pausado ?? false, creado: plantilla.creado ?? Date.now(),
+      };
+      guardarBtn.disabled = true;
+      const deshacer = await guardarConDeshacer([{ tienda: 'fijos', poner: f }]);
+      cerrar();
+      aviso(plantilla.id ? 'Gasto fijo guardado' : `Gasto fijo agregado: te lo recuerdo el ${fechaCorta(f.proxima)}`, { accion: 'Deshacer', alAccion: deshacer });
+    }
+    async function borrarFijo() {
+      const deshacer = await guardarConDeshacer([{ tienda: 'fijos', borrar: plantilla.id }]);
+      cerrar();
+      aviso('Gasto fijo borrado (lo que ya registraste se queda)', { accion: 'Deshacer', alAccion: deshacer });
     }
     async function borrar() {
       const ops = [{ tienda: 'movimientos', borrar: existente.id }];
@@ -501,7 +556,8 @@ function formRapido(tipo) {
       ed && existente.divididoCon?.length && h('small', { class: 'tenue centro' }, `Dividido con ${nombresJuntos(existente.divididoCon)}. Aquí solo está tu parte; lo de ellos está en Deudas.`),
       nota,
       teclado,
-      h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: borrar }, 'Borrar'), guardarBtn));
+      h('div', { class: 'acciones' }, ed && h('button', { class: 'btn secundario peligro-texto', onClick: borrar }, 'Borrar'),
+        plantilla?.id && h('button', { class: 'btn secundario peligro-texto', onClick: borrarFijo }, 'Borrar'), guardarBtn));
 
     // Teclado físico (útil en computadora).
     const alTecla = e => {

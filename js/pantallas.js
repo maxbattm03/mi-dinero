@@ -11,6 +11,7 @@ import { MONEDAS, infoMoneda, monedaBase, fijarMonedaBase, esBase } from './mone
 import { tieneNegocio, usaDeudas, usaViajes, usaInversiones, vistaActual, viajeActual, valuacion, pestañasVisibles } from './modulos.js';
 import { abrirInversiones, totalesInversiones, nombreInversion, monedaInversion } from './inversiones.js';
 import { tarjetaViaje, tarjetaDivisas } from './viajes.js';
+import { seccionFijos, abrirFijos } from './fijos.js';
 import { dona, barrasMeses, barraProgreso } from './graficas.js';
 import { abrirCaptura, abrirMovimiento, abrirPersona, abrirAjusteSaldo } from './formularios.js';
 import { crearRespaldo, leerRespaldo, crearExcel } from './archivos.js';
@@ -18,7 +19,7 @@ import { cuentasDe, nombreCuenta, abrirCuentas, abrirTarjeta } from './cuentas.j
 import { todos, vaciarYCargar } from './db.js';
 import { configurarPin, quitarPin } from './pin.js';
 
-export const VERSION_APP = '2.6.0';
+export const VERSION_APP = '2.7.0';
 const GRIS = '#6C757D';
 
 // ---------- Piezas compartidas ----------
@@ -163,7 +164,7 @@ function saludo() {
 
 // ---------- Inicio ----------
 
-const NOMBRE_SECCION = { ventas: ['🏷️', 'Ventas'], deudas: ['🤝', 'Deudas'], viajes: ['✈️', 'Viajes'], inversiones: ['📈', 'Inversiones'] };
+const NOMBRE_SECCION = { ventas: ['🏷️', 'Ventas'], deudas: ['🤝', 'Deudas'], viajes: ['✈️', 'Viajes'], inversiones: ['📈', 'Inversiones'], fijos: ['📌', 'Fijos'] };
 
 /** Pagos de «Yo debo» que vencen pronto. */
 function avisoPagos(vista) {
@@ -230,7 +231,7 @@ export function pantallaInicio() {
   const recientes = estado.movimientos.filter(m => m.fecha <= hoy() && tocaVista(m, vista)).sort(ordenRecientes).slice(0, 20); // sin mensualidades futuras
   const viaje = viajeActual();
   const tabs = pestañasVisibles();
-  const atajos = Object.keys(NOMBRE_SECCION).filter(t => ({ ventas: tieneNegocio(), deudas, viajes: usaViajes(), inversiones: usaInversiones() })[t] && !tabs.includes(t));
+  const atajos = Object.keys(NOMBRE_SECCION).filter(t => ({ ventas: tieneNegocio(), deudas, viajes: usaViajes(), inversiones: usaInversiones(), fijos: true })[t] && !tabs.includes(t));
   const inv = usaInversiones() ? totalesInversiones(vista) : { n: 0 };
   const irDeudas = dir => { estado.dirDeudas = dir; irA('deudas'); };
   return h('div', { class: 'pantalla inicio' },
@@ -253,6 +254,7 @@ export function pantallaInicio() {
           h('span', { class: 'chevron' }, '›'))),
       inv.n > 0 && h('p', { class: 'saldo-tarjetas' }, `Con inversiones: ${fmt(s.total + inv.valor)}`)),
     avisoPagos(vista),
+    seccionFijos(vista),
     viaje && tarjetaViaje(viaje),
     h('section', { class: 'datos' },
       tarjetaDato(`Entró en ${nombreMes(mes, { conAño: false })}`, fmt(r.ingresos), 'pos', () => irA('resumen')),
@@ -261,7 +263,7 @@ export function pantallaInicio() {
       porCobrar > 0 && tarjetaDato('Te deben', fmt(porCobrar), 'azul', () => irDeudas('me-deben')),
       debo > 0 && tarjetaDato('Debes', fmt(debo), 'neg', () => irDeudas('yo-debo'))),
     usaViajes() && !viaje && tarjetaDivisas(),
-    atajos.length > 0 && h('div', { class: 'rapidos envolver atajos' }, atajos.map(t => h('button', { class: 'chip', onClick: () => (t === 'inversiones' ? abrirInversiones() : irA(t)) }, `${NOMBRE_SECCION[t][0]} ${NOMBRE_SECCION[t][1]}`))),
+    atajos.length > 0 && h('div', { class: 'rapidos envolver atajos' }, atajos.map(t => h('button', { class: 'chip', onClick: () => (t === 'inversiones' ? abrirInversiones() : t === 'fijos' ? abrirFijos() : irA(t)) }, `${NOMBRE_SECCION[t][0]} ${NOMBRE_SECCION[t][1]}`))),
     h('section', null,
       h('div', { class: 'titulo-seccion' }, h('h2', null, 'Últimos movimientos'),
         estado.movimientos.length > 0 && h('button', { class: 'btn-texto', onClick: abrirHistorial }, 'Ver todo')),
@@ -505,7 +507,7 @@ export async function hacerRespaldo() {
   try {
     const fotos = await todos('fotos');
     const ajustes = [...estado.ajustes].map(([clave, valor]) => ({ clave, valor }));
-    const zip = crearRespaldo({ categorias: estado.categorias, movimientos: estado.movimientos, ventas: estado.ventas, deudas: estado.deudas, viajes: estado.viajes, cuentas: estado.cuentas, inversiones: estado.inversiones, ajustes }, fotos);
+    const zip = crearRespaldo({ categorias: estado.categorias, movimientos: estado.movimientos, ventas: estado.ventas, deudas: estado.deudas, viajes: estado.viajes, cuentas: estado.cuentas, inversiones: estado.inversiones, fijos: estado.fijos, ajustes }, fotos);
     ofrecerArchivo(new Blob([zip], { type: 'application/zip' }), `respaldo-mi-dinero-${hoy()}.zip`, 'Tu respaldo está listo',
       esIOS() ? 'Toca «Guardar archivo», elige «Guardar en Archivos» y ponlo en iCloud Drive. Así recuperas todo si cambias o pierdes el teléfono.'
         : 'Guárdalo en tu nube o mándatelo por correo. Así recuperas todo si cambias o pierdes el teléfono.',
@@ -573,6 +575,7 @@ export function abrirAjustes() {
         h('h3', { class: 'titulo-chico' }, 'Tu dinero'),
         h('div', { class: 'grupo' },
           opcion('💳', 'Cuentas y tarjetas', 'Tus bancos, tarjetas de crédito y efectivo', abrirCuentas),
+          opcion('📌', 'Gastos fijos', 'Renta, Spotify, la luz… la app te los recuerda', abrirFijos),
           opcion('⚖️', 'Ajustar un saldo', 'Si la app no cuadra con lo que tienes', abrirAjusteSaldo),
           opcion('🏷️', 'Categorías', 'Cambia nombres, íconos y colores', abrirCategorias),
           opcion(infoMoneda(monedaBase()).bandera, 'Moneda principal', `${monedaBase()} · ${infoMoneda(monedaBase()).nombre}`, () => elegirMonedaBase(pintar))),

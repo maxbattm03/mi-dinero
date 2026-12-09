@@ -1,5 +1,5 @@
 // Reglas de negocio puras: saldos, resúmenes, ventas, deudas y viajes. Sin DOM ni base de datos.
-import { sumarMeses, sumarDias, hoy, diasEntre, sumarMesesAFecha, mesDe } from './dinero.js';
+import { sumarMeses, sumarDias, hoy, diasEntre, sumarMesesAFecha, mesDe, aCentavos } from './dinero.js';
 import { esBase } from './monedas.js';
 import { valuarDivisas, valorBase } from './divisas.js';
 
@@ -626,4 +626,32 @@ export function resumenInversiones(invs, movs, vista = 'todo', tasaDe = () => 0)
     neto += Math.round(e.neto * t);
   }
   return { n, valor, neto, ganancia: valor - neto, sinTasa };
+}
+
+// ---------- Gastos fijos (renta, Spotify, luz…) ----------
+// Un fijo es una plantilla: { id, nombre, montoC, categoriaId, bolsa, cuenta, cadaMeses, dia, proxima, division, pausado, creado }.
+// No mueve dinero por sí solo: cuando toca, la app lo propone y al confirmarlo se registra un gasto normal.
+export const CADA_MESES = { 1: 'Cada mes', 2: 'Cada 2 meses', 3: 'Cada 3 meses', 6: 'Cada 6 meses', 12: 'Cada año' };
+/** La fecha que sigue a `desde` (por defecto, a la próxima que toca). */
+export function siguienteFijo(f, desde = f.proxima) {
+  return fechaConDia(sumarMeses(mesDe(desde), f.cadaMeses || 1), f.dia || Number(desde.slice(8, 10)));
+}
+/** Tu parte de un fijo dividido (o el total si no se divide). */
+export function parteFijo(f) {
+  const d = f.division;
+  if (!d?.personas?.length) return f.montoC;
+  if (d.modo === 'iguales') return partesIguales(f.montoC, d.personas.length + 1)[0];
+  return f.montoC - d.personas.reduce((t, p) => t + (aCentavos(d.montos?.[p] || '0') || 0), 0);
+}
+/** Fijos que tocan hasta `referencia` + `dias`, del más atrasado al más lejano. */
+export function fijosPorAvisar(fijos, referencia = hoy(), dias = 7, vista = 'todo') {
+  return fijos.filter(f => !f.pausado && enVista(f.bolsa, vista)).map(f => {
+    let pendientes = 0;
+    for (let x = f.proxima; x <= referencia && pendientes < 36; x = siguienteFijo(f, x)) pendientes++;
+    return { f, fecha: f.proxima, dias: diasEntre(referencia, f.proxima), pendientes };
+  }).filter(x => x.dias <= dias).sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0));
+}
+/** Cuánto te cuestan tus fijos al mes (tu parte; los de cada 2 meses o cada año, repartidos). */
+export function costoMensualFijos(fijos, vista = 'todo') {
+  return Math.round(fijos.filter(f => !f.pausado && enVista(f.bolsa, vista)).reduce((t, f) => t + parteFijo(f) / (f.cadaMeses || 1), 0));
 }

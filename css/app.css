@@ -432,3 +432,8 @@ details.pagadas summary { cursor: pointer; color: var(--tenue); font-weight: 600
 /* v2.6 — meses sin intereses */
 .fila-mov.sel-fila { box-shadow: inset 0 0 0 2px var(--azul); }
 .fila-mov.sel-fila .fila-titulo { color: var(--azul); font-weight: 600; }
+
+/* v2.7 — gastos fijos */
+.fila-fijo { align-items: center; }
+.fijo-botones { display: flex; gap: 6px; flex-shrink: 0; }
+.fijo-botones .btn.chico { padding: 6px 10px; }

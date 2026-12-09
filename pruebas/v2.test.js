@@ -351,3 +351,24 @@ test('v2.6: compra a meses sin intereses', async () => {
   const a = avanceMSI(compra, '2027-01-08');
   assert.deepEqual([a.cobradas, a.falta, a.mensualidad], [2, 1000000, 100000]);
 });
+
+test('v2.7: gastos fijos', async () => {
+  const { siguienteFijo, fijosPorAvisar, costoMensualFijos, parteFijo } = await import('../js/calc.js');
+  const renta = { id: 'f1', nombre: 'Renta', montoC: 800000, bolsa: 'personal', cuenta: 'banco', cadaMeses: 1, dia: 5, proxima: '2026-12-05', division: { personas: ['Roomie'], modo: 'iguales', montos: {} } };
+  const luz = { id: 'f2', nombre: 'Luz', montoC: 60000, bolsa: 'personal', cuenta: 'banco', cadaMeses: 2, dia: 31, proxima: '2027-01-31' };
+  const spotify = { id: 'f3', nombre: 'Spotify', montoC: 13900, bolsa: 'personal', cuenta: 'tc', cadaMeses: 1, dia: 10, proxima: '2026-12-10' };
+  // Siguiente fecha: cada mes el mismo día; la luz cada 2 meses, el 31 o el último día del mes.
+  assert.equal(siguienteFijo(renta), '2027-01-05');
+  assert.equal(siguienteFijo(luz), '2027-03-31');
+  assert.equal(siguienteFijo({ ...luz, proxima: '2026-12-31' }), '2027-02-28');
+  // El 8 de diciembre: la renta ya tocaba; Spotify toca en 2 días; la luz todavía no aparece.
+  const av = fijosPorAvisar([renta, luz, spotify], '2026-12-08', 3);
+  assert.deepEqual(av.map(x => [x.f.id, x.dias, x.pendientes]), [['f1', -3, 1], ['f3', 2, 0]]);
+  // Si no abres la app en dos meses, la renta dice cuántas van sin registrar.
+  assert.equal(fijosPorAvisar([renta], '2027-01-20', 3)[0].pendientes, 2);
+  // Tu parte de la renta dividida con el roomie y el costo mensual (la luz de 2 meses cuenta la mitad).
+  assert.equal(parteFijo(renta), 400000);
+  assert.equal(parteFijo({ ...renta, division: { personas: ['Roomie'], modo: 'montos', montos: { Roomie: '3000' } } }), 500000);
+  assert.equal(costoMensualFijos([renta, luz, spotify]), 400000 + 30000 + 13900);
+  assert.equal(costoMensualFijos([{ ...spotify, pausado: true }]), 0);
+});
